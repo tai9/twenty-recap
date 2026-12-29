@@ -1,0 +1,235 @@
+//! Starting, stopping and discarding the one recording that can run at a time.
+use crate::jobs;
+use crate::logic::level;
+use crate::state::{self, App, Slot, emit, lock};
+use anyhow::{Context, Result, anyhow, bail};
+use recap_capture::{Event, Options, Recorder, Track};
+use recap_core::asr::Transcriber;
+use recap_core::model::{Meeting, MeetingStatus, Speaker};
+use serde_json::json;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use tauri::AppHandle;
+
+/// What the capture threads and the ticker share.
+#[derive(Default)]
+struct Live {
+    /// Taken out when the recording ends.
+    transcriber: Mutex<Option<Transcriber>>,
+    /// Peak level since the last tick, as f32 bits: mic, system.
+    levels: [AtomicU32; 2],
+    ended: AtomicBool,
+    discarded: AtomicBool,
+}
+
+pub struct Active {
+    pub id: String,
+    recorder: Recorder,
+    live: Arc<Live>,
+    started: Instant,
+    awake: Option<KeepAwake>,
+}
+
+/// Keeps the Mac from sleeping while it lives.
+struct KeepAwake(Child);
+
+impl KeepAwake {
+    fn new() -> Option<Self> {
+        Command::new("/usr/bin/caffeinate")
+            .args(["-i", "-w", &std::process::id().to_string()])
+            .spawn()
+            .map_err(|e| eprintln!("caffeinate: {e}"))
+            .ok()
+            .map(KeepAwake)
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub fn active_id(state: &App) -> Option<String> {
+    match &*lock(&state.recording) {
+        Slot::Active(a) => Some(a.id.clone()),
+        _ => None,
+    }
+}
+
+fn set_slot(state: &App, slot: Slot) {
+    *lock(&state.recording) = slot;
+    state.changed.notify_all();
+}
+
+pub fn start(app: &AppHandle, display_id: Option<u32>) -> Result<Meeting> {
+    let state = state::get(app);
+    {
+        let mut slot = lock(&state.recording);
+        if !matches!(*slot, Slot::Idle) {
+            bail!("Đang có một buổi ghi khác.");
+        }
+        *slot = Slot::Starting;
+    }
+    let meeting = match state.store.create().context("Không tạo được buổi họp") {
+        Ok(m) => m,
+        Err(e) => {
+            set_slot(&state, Slot::Idle);
+            return Err(e);
+        }
+    };
+    match capture(app, &meeting.id, display_id) {
+        Ok(active) => {
+            spawn_ticker(app.clone(), meeting.id.clone(), active.live.clone(), active.started);
+            set_slot(&state, Slot::Active(Box::new(active)));
+            emit(app, "meeting:updated", &meeting);
+            Ok(meeting)
+        }
+        Err(e) => {
+            // Nothing was recorded; do not leave an empty meeting behind.
+            if let Ok(dir) = state.store.dir(&meeting.id) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            set_slot(&state, Slot::Idle);
+            Err(e)
+        }
+    }
+}
+
+fn capture(app: &AppHandle, id: &str, display_id: Option<u32>) -> Result<Active> {
+    let state = state::get(app);
+    let dir = state.store.dir(id)?;
+    let shots_dir = dir.join("shots");
+    std::fs::create_dir_all(&shots_dir).context("Không tạo được thư mục ảnh chụp")?;
+
+    let live = Arc::new(Live::default());
+    let transcriber = {
+        let (app, id, live) = (app.clone(), id.to_string(), live.clone());
+        let store = state.store.clone();
+        Transcriber::start(&state.models_dir, &state.store.settings().glossary, move |segment| {
+            if live.discarded.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Err(e) = store.append_segment(&id, &segment) {
+                eprintln!("append segment: {e:#}");
+            }
+            emit(&app, "transcript:segment", json!({ "meetingId": id, "segment": segment }));
+        })
+        .context("Không khởi động được bộ chép lời")?
+    };
+    *lock(&live.transcriber) = Some(transcriber);
+
+    let options = Options { display_id, video_path: dir.join("video.mp4"), shots_dir };
+    let recorder = {
+        let (app, id, live) = (app.clone(), id.to_string(), live.clone());
+        Recorder::start(options, move |event| match event {
+            Event::Audio { track, pcm } => {
+                let (i, speaker) = match track {
+                    Track::Mic => (0, Speaker::Me),
+                    Track::System => (1, Speaker::Others),
+                };
+                // Positive floats order the same as their bits.
+                live.levels[i].fetch_max(level(pcm).to_bits(), Ordering::Relaxed);
+                if let Some(t) = lock(&live.transcriber).as_ref() {
+                    t.push(speaker, pcm);
+                }
+            }
+            Event::Interrupted(message) => {
+                emit(&app, "recording:interrupted", json!({ "meetingId": id, "message": message }));
+                // Stopping from a capture thread would deadlock the recorder.
+                let (app, id) = (app.clone(), id.clone());
+                thread::spawn(move || {
+                    if let Err(e) = stop(&app, Some(&id)) {
+                        eprintln!("stop after interruption: {e:#}");
+                    }
+                });
+            }
+        })
+        .context("Không bắt đầu ghi được")?
+    };
+
+    Ok(Active { id: id.to_string(), recorder, live, started: Instant::now(), awake: KeepAwake::new() })
+}
+
+fn spawn_ticker(app: AppHandle, id: String, live: Arc<Live>, started: Instant) {
+    thread::spawn(move || {
+        while !live.ended.load(Ordering::SeqCst) {
+            let [mic, system] = [0, 1].map(|i| f32::from_bits(live.levels[i].swap(0, Ordering::Relaxed)));
+            let elapsed = started.elapsed().as_secs_f64();
+            emit(
+                &app,
+                "recording:tick",
+                json!({ "meetingId": id, "elapsedSec": elapsed, "micLevel": mic, "systemLevel": system }),
+            );
+            thread::sleep(Duration::from_millis(200));
+        }
+    });
+}
+
+/// Takes the running recording, waiting out a start or stop in progress. `only` limits it to that meeting.
+/// The slot stays `Stopping` until the caller sets it back to `Idle`.
+fn take(state: &App, only: Option<&str>) -> Option<Active> {
+    let mut slot = lock(&state.recording);
+    while matches!(*slot, Slot::Starting | Slot::Stopping) {
+        slot = state.changed.wait(slot).unwrap_or_else(|e| e.into_inner());
+    }
+    match &*slot {
+        Slot::Active(a) if only.is_none_or(|id| id == a.id) => {}
+        _ => return None,
+    }
+    match std::mem::replace(&mut *slot, Slot::Stopping) {
+        Slot::Active(a) => Some(*a),
+        _ => unreachable!("checked above"),
+    }
+}
+
+/// Closes the video, then finishes the transcript and writes the recap in the background.
+pub fn stop(app: &AppHandle, only: Option<&str>) -> Result<Meeting> {
+    close(app, only, true)
+}
+
+/// `recap` is false when the app is quitting: only the transcript is finished then.
+pub fn close(app: &AppHandle, only: Option<&str>, recap: bool) -> Result<Meeting> {
+    let state = state::get(app);
+    let active = take(&state, only).ok_or_else(|| anyhow!("Không có buổi ghi nào đang chạy."))?;
+    let Active { id, recorder, live, started, awake } = active;
+    let elapsed = started.elapsed().as_secs_f64();
+    let stopped = recorder.stop();
+    live.ended.store(true, Ordering::SeqCst);
+    drop(awake);
+
+    let transcriber = lock(&live.transcriber).take();
+    // Counted before the slot frees up, so that quitting never slips in between.
+    *lock(&state.transcribing) += 1;
+    let saved = state.edit(app, &id, |m| {
+        m.duration_sec = *stopped.as_ref().unwrap_or(&elapsed);
+        m.status = MeetingStatus::Transcribing;
+    });
+    if let Err(e) = &stopped {
+        eprintln!("recorder stop: {e:#}");
+    }
+    jobs::spawn_transcript(app.clone(), id, transcriber, recap);
+    set_slot(&state, Slot::Idle);
+    saved
+}
+
+/// Stops and moves the recording to the Trash.
+pub fn discard(app: &AppHandle) -> Result<()> {
+    let state = state::get(app);
+    let active = take(&state, None).ok_or_else(|| anyhow!("Không có buổi ghi nào đang chạy."))?;
+    let Active { id, recorder, live, awake, .. } = active;
+    live.discarded.store(true, Ordering::SeqCst);
+    if let Err(e) = recorder.stop() {
+        eprintln!("recorder stop: {e:#}");
+    }
+    live.ended.store(true, Ordering::SeqCst);
+    drop(awake);
+    drop(lock(&live.transcriber).take());
+    let result = state.store.dir(&id).and_then(|dir| state::trash(&dir));
+    set_slot(&state, Slot::Idle);
+    result
+}

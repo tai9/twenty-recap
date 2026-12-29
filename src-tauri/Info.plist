@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Twenty Recap dùng micro để ghi lại lời bạn nói trong cuộc họp và chép thành văn bản ngay trên máy.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Twenty Recap ghi màn hình và âm thanh cuộc họp để lưu video, chụp nội dung được chia sẻ và viết biên bản.</string>
+</dict>
+</plist>

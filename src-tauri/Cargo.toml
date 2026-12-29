@@ -1,0 +1,44 @@
+[workspace]
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+
+[package]
+name = "twenty-recap"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-single-instance = "2"
+trash = "5"
+libc = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+recap-core = { path = "crates/core" }
+recap-claude = { path = "crates/claude" }
+recap-capture = { path = "crates/capture" }
+
+# The disk is small and speech recognition is far too slow unoptimized.
+[profile.dev]
+debug = 0
+incremental = false
+[profile.dev.package."*"]
+opt-level = 3
+debug = 0
+
+[profile.release]
+strip = true

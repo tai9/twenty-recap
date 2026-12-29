@@ -1,0 +1,33 @@
+import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { createMockApi } from "./mock";
+import type { Api } from "./types";
+
+export type * from "./types";
+
+const tauriApi: Api = {
+  getStatus: () => invoke("get_status"),
+  requestPermission: (kind) => invoke("request_permission", { kind }),
+  openPrivacySettings: (kind) => invoke("open_privacy_settings", { kind }),
+  startRecording: (displayId) => invoke("start_recording", { displayId }),
+  stopRecording: () => invoke("stop_recording"),
+  discardRecording: () => invoke("discard_recording"),
+  listMeetings: () => invoke("list_meetings"),
+  getMeeting: (id) => invoke("get_meeting", { id }),
+  renameMeeting: (id, title) => invoke("rename_meeting", { id, title }),
+  deleteMeeting: (id) => invoke("delete_meeting", { id }),
+  revealMeeting: (id) => invoke("reveal_meeting", { id }),
+  runRecap: (id) => invoke("run_recap", { id }),
+  sendChat: (id, text) => invoke("send_chat", { id, text }),
+  cancelClaude: (id) => invoke("cancel_claude", { id }),
+  getSettings: () => invoke("get_settings"),
+  saveSettings: (settings) => invoke("save_settings", { settings }),
+  fileUrl: (path) => convertFileSrc(path),
+  on: (event, handler) => {
+    const pending = listen(event, (e) => handler(e.payload as never));
+    return () => void pending.then((off) => off());
+  },
+};
+
+/** In a plain browser (`pnpm dev`) the UI runs on fake data, so screens can be built without the app. */
+export const api: Api = isTauri() ? tauriApi : createMockApi();

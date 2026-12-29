@@ -1,0 +1,201 @@
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { api, type AppStatus, type MeetingDetail } from "../../api";
+import { Icon } from "../../components/Icon";
+import { Transcript } from "../../components/Transcript";
+import { Button, Confirm, ErrorNote, Message, Skeleton } from "../../components/ui";
+import { errorText } from "../../lib/errors";
+import { useCopy } from "../../lib/hooks";
+import { recapForClipboard } from "../../lib/recap";
+import { formatDay, formatDuration, formatTime } from "../../lib/time";
+import { t } from "../../strings";
+import { ChatPanel } from "./ChatPanel";
+import { MoreMenu } from "./MoreMenu";
+import { RecapTab } from "./RecapTab";
+import { useMeetingDetail } from "./useMeetingDetail";
+import { VideoTab, type Seek } from "./VideoTab";
+
+type Tab = "recap" | "transcript" | "video";
+const TABS: Tab[] = ["recap", "transcript", "video"];
+
+export function MeetingScreen({ id, notice, claude, onBack, onError }: {
+  id: string; notice?: string; claude: AppStatus["claude"] | undefined; onBack: () => void; onError: (message: string) => void;
+}) {
+  const state = useMeetingDetail(id);
+  const { detail } = state;
+  const [tab, setTab] = useState<Tab>("recap");
+  const [seek, setSeek] = useState<Seek | null>(null);
+  const [asking, setAsking] = useState<"rewrite" | "remove" | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [showNotice, setShowNotice] = useState(true);
+  const { copied, copy } = useCopy(onError);
+
+  const canPlay = Boolean(detail?.videoPath);
+  const jump = useCallback(
+    (at: number) => {
+      setSeek((s) => ({ at, n: (s?.n ?? 0) + 1 }));
+      setTab(canPlay ? "video" : "transcript");
+    },
+    [canPlay],
+  );
+  const openTab = (next: Tab) => {
+    setSeek(null);
+    setTab(next);
+  };
+
+  // The recap keeps its place while the user checks a moment in the video.
+  const recapBox = useRef<HTMLDivElement>(null);
+  const recapTop = useRef(0);
+  useLayoutEffect(() => {
+    if (tab === "recap" && recapBox.current) recapBox.current.scrollTop = recapTop.current;
+  }, [tab]);
+
+  const attempt = async (action: () => Promise<unknown>) => {
+    try {
+      await action();
+    } catch (e) {
+      onError(errorText(e));
+    }
+  };
+
+  const back = <Button look="bare" onClick={onBack}><Icon name="back" size={16} />{t.meeting.back}</Button>;
+  if (!detail) {
+    return (
+      <main className="flex h-full flex-col">
+        <header data-tauri-drag-region className="flex h-(--titlebar-h) shrink-0 items-center pl-(--titlebar-inset)">{back}</header>
+        <div className="max-w-xl p-6">
+          {state.error ? <ErrorNote title={t.meeting.loadError} message={state.error} onRetry={() => void state.refetch()} /> : <Skeleton label={t.meeting.loading} rows={8} />}
+        </div>
+      </main>
+    );
+  }
+
+  const settled = detail.status === "ready" || detail.status === "recap_failed";
+  return (
+    <main className="meeting-split">
+      <div className="flex min-h-0 min-w-0 flex-col">
+        <header data-tauri-drag-region className="flex h-(--titlebar-h) shrink-0 items-center gap-1 pr-3 pl-(--titlebar-inset)">
+          {back}
+          <span data-tauri-drag-region className="h-full flex-1" />
+          {detail.recap && tab === "recap" && (
+            <Button look="bare" title={t.meeting.copyRecap} onClick={() => void copy(recapForClipboard(detail.recap ?? ""))}>
+              <Icon name={copied ? "check" : "copy"} size={16} />{copied ? t.common.copied : t.common.copy}
+            </Button>
+          )}
+          <MoreMenu
+            items={[
+              { label: t.meeting.rename, run: () => setRenaming(true) },
+              { label: t.meeting.reveal, run: () => void attempt(() => api.revealMeeting(id)) },
+              { label: t.meeting.rewrite, disabled: !settled || detail.busy, run: () => (detail.recap ? setAsking("rewrite") : void attempt(state.runRecap)) },
+              { label: t.meeting.remove, run: () => setAsking("remove") },
+            ]}
+          />
+        </header>
+
+        <div className="space-y-3 px-6 pt-2">
+          <div>
+            {renaming ? (
+              <Rename
+                title={detail.title}
+                onDone={(title) => {
+                  setRenaming(false);
+                  if (title) void attempt(async () => { await api.renameMeeting(id, title); await state.refetch(); });
+                }}
+              />
+            ) : (
+              <h1 className="wide selectable text-[22px] leading-tight font-semibold break-words" onDoubleClick={() => setRenaming(true)}>{detail.title}</h1>
+            )}
+            <p className="mt-1 text-ink-2 tabular-nums first-letter:uppercase">{formatDay(detail.startedAt)}, {formatTime(detail.startedAt)}, {formatDuration(detail.durationSec)}</p>
+          </div>
+          {notice && showNotice && <ErrorNote title={t.recording.interrupted} message={notice} onClose={() => setShowNotice(false)} />}
+          {state.error && <ErrorNote message={state.error} onRetry={() => void state.refetch()} />}
+          {asking === "rewrite" && (
+            <Confirm title={t.meeting.rewriteAsk} body={t.meeting.rewriteBody} confirm={t.meeting.rewriteConfirm} onCancel={() => setAsking(null)}
+              onConfirm={() => { setAsking(null); openTab("recap"); void attempt(state.runRecap); }} />
+          )}
+          {asking === "remove" && (
+            <Confirm title={t.meeting.removeAsk} body={t.meeting.removeBody} confirm={t.meeting.removeConfirm} busy={removing} onCancel={() => setAsking(null)}
+              onConfirm={() => {
+                setRemoving(true);
+                void attempt(async () => { await api.deleteMeeting(id); onBack(); }).finally(() => setRemoving(false));
+              }} />
+          )}
+          <Tabs tab={tab} onChange={openTab} />
+        </div>
+
+        <div id="panel" role="tabpanel" aria-labelledby={`tab-${tab}`} className="min-h-0 flex-1 pt-4">
+          <div ref={recapBox} hidden={tab !== "recap"} onScroll={(e) => { if (tab === "recap") recapTop.current = e.currentTarget.scrollTop; }} className="scroll h-full px-6 pb-10">
+            <RecapTab detail={detail} state={state} onJump={jump} onTranscript={() => openTab("transcript")}
+              onRun={() => void attempt(state.runRecap)} onCancel={() => void attempt(() => api.cancelClaude(id))} />
+          </div>
+          {tab === "transcript" && <div className="scroll h-full px-6 pb-10"><TranscriptTab detail={detail} focusAt={seek?.at ?? null} onJump={jump} /></div>}
+          {tab === "video" && <VideoTab detail={detail} seek={seek} onJump={jump} />}
+        </div>
+      </div>
+      <ChatPanel detail={detail} state={state} claude={claude} onJump={jump} onError={onError} />
+    </main>
+  );
+}
+
+function TranscriptTab({ detail, focusAt, onJump }: { detail: MeetingDetail; focusAt: number | null; onJump: (s: number) => void }) {
+  if (detail.segments.length > 0) return <Transcript segments={detail.segments} focusAt={focusAt} onJump={onJump} />;
+  return detail.status === "transcribing" ? <Message title={t.meeting.transcriptPending} /> : <Message title={t.meeting.noTranscriptTitle} body={t.meeting.noTranscriptBody} />;
+}
+
+function Tabs({ tab, onChange }: { tab: Tab; onChange: (tab: Tab) => void }) {
+  return (
+    <div
+      role="tablist"
+      aria-label={t.meeting.tabsLabel}
+      className="flex gap-5 border-b border-line"
+      onKeyDown={(e) => {
+        const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        if (!step) return;
+        const next = TABS[(TABS.indexOf(tab) + step + TABS.length) % TABS.length]!;
+        onChange(next);
+        document.getElementById(`tab-${next}`)?.focus();
+      }}
+    >
+      {TABS.map((name) => (
+        <button
+          key={name}
+          id={`tab-${name}`}
+          type="button"
+          role="tab"
+          aria-selected={name === tab}
+          aria-controls="panel"
+          tabIndex={name === tab ? 0 : -1}
+          onClick={() => onChange(name)}
+          className={`-mb-px h-9 border-b-2 font-medium ${name === tab ? "border-signal text-ink" : "border-transparent text-ink-2 hover:text-ink"}`}
+        >
+          {t.meeting.tabs[name]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Rename({ title, onDone }: { title: string; onDone: (title: string | null) => void }) {
+  const [value, setValue] = useState(title);
+  const closed = useRef(false);
+  const finish = (next: string | null) => {
+    if (closed.current) return;
+    closed.current = true;
+    onDone(next && next.trim() && next.trim() !== title ? next.trim() : null);
+  };
+  return (
+    <input
+      autoFocus
+      aria-label={t.meeting.renameLabel}
+      value={value}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={() => finish(value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) finish(value);
+        if (e.key === "Escape") finish(null);
+      }}
+      className="wide -mx-2 w-full rounded-md bg-side px-2 text-[22px] leading-tight font-semibold"
+    />
+  );
+}

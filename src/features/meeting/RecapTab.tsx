@@ -1,0 +1,61 @@
+import { useRef } from "react";
+import type { MeetingDetail } from "../../api";
+import { Bars } from "../../components/Icon";
+import { Markdown } from "../../components/Markdown";
+import { Button, ErrorNote, Message } from "../../components/ui";
+import { dropTitle } from "../../lib/recap";
+import { CHANGED_CLASS } from "../../lib/remark";
+import { t } from "../../strings";
+import type { MeetingState } from "./useMeetingDetail";
+
+export function RecapTab({ detail, state, onRun, onCancel, onTranscript, onJump }: {
+  detail: MeetingDetail; state: MeetingState; onRun: () => void; onCancel: () => void; onTranscript: () => void; onJump: (s: number) => void;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const { status, recap } = detail;
+  return (
+    <div ref={root} className="mx-auto max-w-[70ch] space-y-5 text-[15px]">
+      {(status === "transcribing" || status === "recording") && (
+        <Working title={t.meeting.transcribingTitle} body={t.meeting.transcribingBody} />
+      )}
+      {status === "recapping" && (
+        <Working title={recap ? t.meeting.rewritingTitle : t.meeting.recappingTitle} body={t.meeting.recappingBody} progress={state.progress}>
+          <Button onClick={onCancel}>{t.meeting.stopWriting}</Button>
+          <Button look="bare" className="h-9" onClick={onTranscript}>{t.meeting.viewTranscript}</Button>
+        </Working>
+      )}
+      {status === "recap_failed" && (
+        <div>
+          <ErrorNote title={t.meeting.failedTitle} message={detail.error ?? t.common.unknownError} onRetry={onRun} />
+          <p className="mt-3 flex items-center gap-2 text-ink-2">{t.meeting.failedBody}<Button look="bare" onClick={onTranscript}>{t.meeting.viewTranscript}</Button></p>
+        </div>
+      )}
+      {status === "ready" && !recap && (
+        <Message title={t.meeting.noRecapTitle}><Button look="primary" onClick={onRun}>{t.meeting.writeRecap}</Button></Message>
+      )}
+      {state.before && (
+        <p role="status" className="sticky top-0 z-10 flex items-center justify-between rounded-lg bg-ink py-1 pr-1 pl-3 text-on-ink">
+          {t.meeting.updated}
+          <button type="button" className="h-8 rounded-md px-3 font-semibold underline underline-offset-4" onClick={() => root.current?.querySelector(`.${CHANGED_CLASS}`)?.scrollIntoView({ block: "center" })}>
+            {t.meeting.showChange}
+          </button>
+        </p>
+      )}
+      {recap && <Markdown text={dropTitle(recap, detail.title)} shots={detail.shots} before={state.before} onJump={onJump} />}
+    </div>
+  );
+}
+
+function Working({ title, body, progress, children }: { title: string; body: string; progress?: string; children?: React.ReactNode }) {
+  return (
+    <div className="rounded-xl bg-side p-5">
+      <h2 role="status" className="flex items-center gap-3 text-lg font-semibold"><span className="text-signal-text"><Bars /></span>{title}</h2>
+      <p className="mt-1 text-ink-2">{body}</p>
+      {progress && (
+        // Anchored to the bottom: the newest words stay in view.
+        <div className="mt-4 flex max-h-24 flex-col justify-end overflow-hidden"><p className="whitespace-pre-wrap">{progress}</p></div>
+      )}
+      {children && <div className="mt-4 flex gap-2">{children}</div>}
+    </div>
+  );
+}

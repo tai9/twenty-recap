@@ -1,0 +1,11 @@
+[package]
+name = "recap-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+tinyasr = { git = "https://github.com/tai9/tinyasr", branch = "lib" }

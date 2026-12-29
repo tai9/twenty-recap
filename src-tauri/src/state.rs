@@ -1,0 +1,191 @@
+//! Shared state of the app and the small operations every part of it needs.
+use anyhow::{Context, Result, anyhow, bail};
+use recap_claude::Cancel;
+use recap_core::model::Meeting;
+use recap_core::store::Store;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Marker file: the user chose the title, so a recap must not replace it.
+const RENAMED: &str = ".renamed";
+
+pub struct App {
+    pub store: Store,
+    pub data_dir: PathBuf,
+    pub models_dir: PathBuf,
+    pub recording: Mutex<Slot>,
+    /// Signalled whenever `recording` or `transcribing` changes.
+    pub changed: Condvar,
+    /// Meetings whose transcript is still being finished in the background.
+    pub transcribing: Mutex<usize>,
+    /// One Claude run per meeting.
+    claude: Mutex<HashMap<String, Run>>,
+    /// Serializes read-modify-write of meeting.json.
+    edits: Mutex<()>,
+}
+
+struct Run {
+    cancel: Cancel,
+    /// The user pressed stop (quitting cancels without setting this).
+    stopped: bool,
+}
+
+pub enum Slot {
+    Idle,
+    Starting,
+    Active(Box<crate::recording::Active>),
+    Stopping,
+}
+
+/// A panic in one thread must not take the recording down with it.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl App {
+    pub fn new(store: Store, data_dir: PathBuf, models_dir: PathBuf) -> Self {
+        App {
+            store,
+            data_dir,
+            models_dir,
+            recording: Mutex::new(Slot::Idle),
+            changed: Condvar::new(),
+            transcribing: Mutex::new(0),
+            claude: Mutex::default(),
+            edits: Mutex::default(),
+        }
+    }
+
+    pub fn busy(&self, id: &str) -> bool {
+        lock(&self.claude).contains_key(id)
+    }
+
+    pub fn claim(&self, id: &str) -> Result<Cancel> {
+        let mut runs = lock(&self.claude);
+        if runs.contains_key(id) {
+            bail!("Claude đang xử lý buổi họp này, hãy đợi hoặc bấm dừng.");
+        }
+        let cancel = Cancel::default();
+        runs.insert(id.to_string(), Run { cancel: cancel.clone(), stopped: false });
+        Ok(cancel)
+    }
+
+    pub fn stopped(&self, id: &str) -> bool {
+        lock(&self.claude).get(id).is_some_and(|r| r.stopped)
+    }
+
+    /// Ends a run and tells whether the user had stopped it.
+    pub fn release(&self, id: &str) -> bool {
+        lock(&self.claude).remove(id).is_some_and(|r| r.stopped)
+    }
+
+    pub fn cancel(&self, id: &str) {
+        if let Some(run) = lock(&self.claude).get_mut(id) {
+            run.stopped = true;
+            run.cancel.cancel();
+        }
+    }
+
+    /// Cancels every Claude run and waits for them to end: `cancel` only raises a flag, and the thread running
+    /// the CLI is the one that kills it. Exiting before that would leave the process behind.
+    pub fn stop_claude(&self) {
+        lock(&self.claude).values().for_each(|r| r.cancel.cancel());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !lock(&self.claude).is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Changes meeting.json and tells the UI.
+    pub fn edit(&self, app: &AppHandle, id: &str, change: impl FnOnce(&mut Meeting)) -> Result<Meeting> {
+        let meeting = {
+            let _guard = lock(&self.edits);
+            let mut m = self.store.get(id).context("Không đọc được buổi họp")?;
+            change(&mut m);
+            self.store.save(&m).context("Không lưu được buổi họp")?;
+            m
+        };
+        emit(app, "meeting:updated", &meeting);
+        Ok(meeting)
+    }
+
+    pub fn rename(&self, app: &AppHandle, id: &str, title: &str) -> Result<Meeting> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(anyhow!("Tên buổi họp không được để trống."));
+        }
+        let dir = self.store.dir(id)?;
+        std::fs::write(dir.join(RENAMED), b"").context("Không đổi được tên")?;
+        self.edit(app, id, |m| m.title = title.to_string())
+    }
+
+    /// Takes the title from recap.md unless the user named the meeting.
+    pub fn retitle(&self, dir: &Path, m: &mut Meeting) {
+        if dir.join(RENAMED).exists() {
+            return;
+        }
+        if let Some(title) = self.store.recap_title(&m.id).filter(|t| !t.trim().is_empty()) {
+            m.title = title.trim().to_string();
+        }
+    }
+}
+
+pub fn get(app: &AppHandle) -> tauri::State<'_, App> {
+    app.state::<App>()
+}
+
+pub fn emit<T: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: T) {
+    if let Err(e) = app.emit(event, payload) {
+        eprintln!("emit {event}: {e}");
+    }
+}
+
+/// Moves a meeting folder to the Trash.
+pub fn trash(path: &Path) -> Result<()> {
+    #[allow(unused_mut)]
+    let mut context = trash::TrashContext::default();
+    // The default asks Finder through AppleScript, which needs one more permission.
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        context.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    context.delete(path).context("Không chuyển được vào Thùng rác")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopping_claude_waits_until_every_run_has_ended() {
+        let root = std::env::temp_dir().join(format!("recap-quit-{}", std::process::id()));
+        let app = App::new(Store::open(&root).unwrap(), root.clone(), root.clone());
+        app.claim("a").unwrap();
+        std::thread::scope(|s| {
+            // Stands for a job that needs a moment to kill its CLI before it lets go.
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                app.release("a");
+            });
+            app.stop_claude();
+            assert!(!app.busy("a"));
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn release_tells_whether_the_user_pressed_stop() {
+        let root = std::env::temp_dir().join(format!("recap-stop-{}", std::process::id()));
+        let app = App::new(Store::open(&root).unwrap(), root.clone(), root.clone());
+        app.claim("a").unwrap();
+        app.cancel("a");
+        assert!(app.release("a"));
+        app.claim("a").unwrap();
+        assert!(!app.release("a"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
