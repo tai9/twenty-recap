@@ -317,6 +317,12 @@ export function createMockApi(): Api {
       emit("claude:done", { meetingId: id, kind: "chat", error: null });
     },
     cancelClaude: async (id) => void cancelled.add(id),
+    continueInClaude: async (id) => {
+      await wait(300);
+      find(id);
+      if (status.claude === "missing") throw "Không tìm thấy Claude Code trên máy này. Hãy cài Claude Code rồi thử lại.";
+      if (status.claude === "logged_out") throw "Claude chưa đăng nhập. Mở Claude Code và đăng nhập lại.";
+    },
 
     getSettings: async () => {
       await wait(150);

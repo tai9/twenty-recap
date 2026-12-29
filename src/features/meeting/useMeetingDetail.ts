@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type MeetingDetail } from "../../api";
 import { errorText } from "../../lib/errors";
-import { useApiEvent } from "../../lib/hooks";
+import { useApiEvent, useWindowFocus } from "../../lib/hooks";
 import { linesOf } from "../../lib/remark";
 import { mergeSegments } from "../../lib/segments";
 
@@ -42,6 +42,9 @@ export function useMeetingDetail(id: string) {
       request.current += 1;
     };
   }, [refetch]);
+
+  // A Claude session in the terminal may have edited recap.md meanwhile.
+  useWindowFocus(() => void refetch());
 
   useEffect(() => {
     if (!before) return;

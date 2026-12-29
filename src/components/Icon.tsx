@@ -6,6 +6,7 @@ const PATHS = {
   close: "m5 5 10 10M15 5 5 15",
   warn: "M10 3 2.5 16.5h15zM10 8v4M10 14.2v.1",
   send: "M10 16V4.5M5 9l5-5 5 5",
+  external: "M11 4h5v5M16 4l-7 7M14 12v4H4V6h4",
   down: "M10 4v11.5M5 11l5 5 5-5",
 } as const;
 

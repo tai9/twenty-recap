@@ -35,6 +35,19 @@ export function ChatPanel({ detail, state, claude, onJump, onError }: {
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [draft]);
 
+  // Held while the terminal opens, so a second click does not open a second session.
+  const [opening, setOpening] = useState(false);
+  const handoff = async () => {
+    setOpening(true);
+    try {
+      await api.continueInClaude(detail.id);
+    } catch (e) {
+      onError(errorText(e));
+    } finally {
+      setOpening(false);
+    }
+  };
+
   const send = (text: string) => {
     if (!text.trim() || !canSend) return;
     follow.current = true;
@@ -44,7 +57,12 @@ export function ChatPanel({ detail, state, claude, onJump, onError }: {
 
   return (
     <aside aria-label={t.chat.title} className="flex min-h-0 flex-col bg-side">
-      <h2 data-tauri-drag-region className="flex h-(--titlebar-h) shrink-0 items-center px-4 font-semibold">{t.chat.title}</h2>
+      <header data-tauri-drag-region className="flex h-(--titlebar-h) shrink-0 items-center justify-between gap-2 pr-2 pl-4">
+        <h2 data-tauri-drag-region className="truncate font-semibold">{t.chat.title}</h2>
+        <Button look="bare" title={t.chat.handoffHint} disabled={opening} onClick={() => void handoff()}>
+          <Icon name="external" size={16} />{t.chat.handoff}
+        </Button>
+      </header>
       <div
         ref={box}
         className="scroll flex-1 px-4 pt-2 pb-4"

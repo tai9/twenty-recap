@@ -354,7 +354,8 @@
   padding: 0.8em 1em;
   background: var(--c-side);
   border-radius: 8px;
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .prose pre code {
   padding: 0;

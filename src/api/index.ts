@@ -20,6 +20,7 @@ const tauriApi: Api = {
   runRecap: (id) => invoke("run_recap", { id }),
   sendChat: (id, text) => invoke("send_chat", { id, text }),
   cancelClaude: (id) => invoke("cancel_claude", { id }),
+  continueInClaude: (id) => invoke("continue_in_claude", { id }),
   getSettings: () => invoke("get_settings"),
   saveSettings: (settings) => invoke("save_settings", { settings }),
   fileUrl: (path) => convertFileSrc(path),

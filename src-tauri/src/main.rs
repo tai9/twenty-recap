@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod continue_in_claude;
 mod jobs;
 mod logic;
 mod menu;
@@ -73,6 +74,7 @@ fn main() {
             commands::run_recap,
             commands::send_chat,
             commands::cancel_claude,
+            commands::continue_in_claude,
             commands::get_settings,
             commands::save_settings,
         ])

@@ -1,7 +1,7 @@
 //! The commands of src/api/index.ts. All run off the main thread; errors are Vietnamese text for the user.
 use crate::logic::is_processing;
 use crate::state::{self, lock};
-use crate::{jobs, recording};
+use crate::{continue_in_claude as handoff, jobs, recording};
 use anyhow::{Context, Result, anyhow, bail};
 use recap_capture::{Display, Kind, Permission};
 use recap_claude::ClaudeState;
@@ -162,6 +162,25 @@ pub async fn cancel_claude(app: AppHandle, id: String) -> Reply<()> {
     blocking(move || {
         state::get(&app).cancel(&id);
         Ok(())
+    })
+    .await
+}
+
+/// Opens a full Claude Code session on this meeting in the user's terminal.
+#[tauri::command]
+pub async fn continue_in_claude(app: AppHandle, id: String) -> Reply<()> {
+    blocking(move || {
+        let state = state::get(&app);
+        state.store.get(&id).context("Không đọc được buổi họp")?;
+        match recap_claude::state() {
+            ClaudeState::Ready => {}
+            ClaudeState::Missing => bail!("Không tìm thấy Claude Code trên máy này. Hãy cài Claude Code rồi thử lại."),
+            ClaudeState::LoggedOut => bail!("Claude chưa đăng nhập. Mở Claude Code và đăng nhập lại."),
+        }
+        let cli = recap_claude::cli_path().context("Không tìm thấy Claude Code trên máy này.")?;
+        let meetings = state.data_dir.join("meetings");
+        let file = handoff::write(&state.data_dir, &handoff::script(&cli, &meetings, &id)?)?;
+        open(&[file.as_os_str()])
     })
     .await
 }

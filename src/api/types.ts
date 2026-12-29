@@ -119,6 +119,8 @@ export interface Api {
   /** Claude answers, and edits the recap when asked to. */
   sendChat(id: string, text: string): Promise<void>;
   cancelClaude(id: string): Promise<void>;
+  /** Opens a full Claude Code session on this meeting in the terminal, for what the chat may not do. */
+  continueInClaude(id: string): Promise<void>;
 
   getSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;

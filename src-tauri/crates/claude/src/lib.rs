@@ -30,6 +30,11 @@ pub fn state() -> ClaudeState {
     if status["loggedIn"].as_bool() == Some(true) { ClaudeState::Ready } else { ClaudeState::LoggedOut }
 }
 
+/// The CLI this crate runs, for starting it elsewhere.
+pub fn cli_path() -> Option<std::path::PathBuf> {
+    cli::find()
+}
+
 /// Handle to stop a run from another thread.
 #[derive(Clone, Default)]
 pub struct Cancel {

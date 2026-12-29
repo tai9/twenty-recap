@@ -22,6 +22,12 @@ pnpm tauri build --bundles app     # src-tauri/target/release/bundle/macos/Twent
 
 `pnpm dev` alone runs the UI in a browser on fake data.
 
+## Continue in Claude
+
+The chat inside the app can only read the meeting folder and edit the recap. **Làm tiếp trong Claude** opens a full
+Claude Code session in your terminal (your skills, connectors and browser) with the `meetings` folder as its working
+directory, in `auto` permission mode. The transcript is other people's words, so keep an eye on what it does.
+
 ## Data
 
 Everything is in `~/Library/Application Support/com.twentylabs.recap/`: `settings.json` and one folder per meeting in

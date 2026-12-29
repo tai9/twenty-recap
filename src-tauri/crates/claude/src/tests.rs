@@ -193,3 +193,10 @@ fn state_reads_the_login_status() {
     assert_eq!(state(), ClaudeState::Ready);
     drop(fake);
 }
+
+#[test]
+fn chat_points_to_the_handoff_button_for_work_it_cannot_do() {
+    for prompt in [crate::prompt::chat("xuất Google Sheets"), crate::prompt::chat_in_new_session("xuất Google Sheets")] {
+        assert!(prompt.contains("Làm tiếp trong Claude"), "{prompt}");
+    }
+}

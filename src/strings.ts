@@ -158,6 +158,8 @@ export const t = {
 
   chat: {
     title: "Hỏi Claude",
+    handoff: "Làm tiếp trong Claude",
+    handoffHint: "Mở Claude Code trong Terminal, đủ công cụ để xuất file, tạo Sheets…",
     label: "Tin nhắn cho Claude",
     placeholder: "Hỏi hoặc bảo sửa biên bản",
     send: "Gửi",
