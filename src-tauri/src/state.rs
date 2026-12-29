@@ -1,11 +1,11 @@
 //! Shared state of the app and the small operations every part of it needs.
 use anyhow::{Context, Result, anyhow, bail};
 use recap_claude::Cancel;
-use recap_core::model::Meeting;
+use recap_core::model::{Meeting, MeetingStatus};
 use recap_core::store::Store;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -23,6 +23,14 @@ pub struct App {
     pub transcribing: Mutex<usize>,
     /// One Claude run per meeting.
     claude: Mutex<HashMap<String, Run>>,
+    /// The chat turn running for a meeting.
+    pub live: Mutex<HashMap<String, crate::chat::Live>>,
+    /// "Always allow" choices of each meeting's chat, for as long as the app runs.
+    pub allowed: Mutex<HashMap<String, Arc<Mutex<HashSet<String>>>>>,
+    /// Titles typed while Claude was running: putting the app's files back after the run would lose them.
+    renames: Mutex<HashMap<String, String>>,
+    /// The meeting last opened and what its recap.md held.
+    pub watched: Mutex<Option<(String, Option<crate::watch::Content>)>>,
     /// Serializes read-modify-write of meeting.json.
     edits: Mutex<()>,
 }
@@ -55,6 +63,10 @@ impl App {
             changed: Condvar::new(),
             transcribing: Mutex::new(0),
             claude: Mutex::default(),
+            live: Mutex::default(),
+            allowed: Mutex::default(),
+            renames: Mutex::default(),
+            watched: Mutex::default(),
             edits: Mutex::default(),
         }
     }
@@ -119,7 +131,46 @@ impl App {
         }
         let dir = self.store.dir(id)?;
         std::fs::write(dir.join(RENAMED), b"").context("Không đổi được tên")?;
+        self.keep_rename(id, title);
         self.edit(app, id, |m| m.title = title.to_string())
+    }
+
+    fn keep_rename(&self, id: &str, title: &str) {
+        if self.busy(id) {
+            lock(&self.renames).insert(id.to_string(), title.to_string());
+        }
+    }
+
+    /// Ends a run: a title typed meanwhile is applied again. Tells whether the user had stopped the run.
+    pub fn finish(&self, app: &AppHandle, id: &str) -> bool {
+        let stopped = self.release(id);
+        let renamed = lock(&self.renames).remove(id);
+        if let Some(title) = renamed
+            && let Err(e) = self.rename(app, id, &title)
+        {
+            eprintln!("rename after run: {e:#}");
+        }
+        stopped
+    }
+
+    /// Catches meeting.json up with a recap.md that Claude wrote outside a recap run. `rewritten` also tells the UI
+    /// to fetch it again.
+    pub fn refresh(&self, app: &AppHandle, id: &str, rewritten: bool) -> Result<()> {
+        let mut m = self.store.get(id).context("Không đọc được buổi họp")?;
+        let dir = self.store.dir(id)?;
+        let fixed = rewritten && m.status == MeetingStatus::RecapFailed && dir.join("recap.md").is_file();
+        let title = m.title.clone();
+        self.retitle(&dir, &mut m);
+        if rewritten || m.title != title {
+            self.edit(app, id, |m| {
+                if fixed {
+                    m.status = MeetingStatus::Ready;
+                    m.error = None;
+                }
+                self.retitle(&dir, m);
+            })?;
+        }
+        Ok(())
     }
 
     /// Takes the title from recap.md unless the user named the meeting.
@@ -186,6 +237,18 @@ mod tests {
         assert!(app.release("a"));
         app.claim("a").unwrap();
         assert!(!app.release("a"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_title_typed_during_a_run_is_kept_for_afterwards() {
+        let root = std::env::temp_dir().join(format!("recap-rename-{}", std::process::id()));
+        let app = App::new(Store::open(&root).unwrap(), root.clone(), root.clone());
+        app.keep_rename("a", "idle");
+        assert!(lock(&app.renames).is_empty());
+        app.claim("a").unwrap();
+        app.keep_rename("a", "mới");
+        assert_eq!(lock(&app.renames).get("a").map(String::as_str), Some("mới"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

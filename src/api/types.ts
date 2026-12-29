@@ -38,11 +38,75 @@ export interface Shot {
   path: string;
 }
 
+export type ChatModel = "default" | "opus" | "sonnet" | "haiku";
+
+/**
+ * ask: approve everything that changes something.
+ * edits: files in the meeting folder are free, the rest asks.
+ * auto: Claude Code's own auto mode.
+ */
+export type ChatMode = "ask" | "edits" | "auto";
+
+export interface ChatOptions {
+  model: ChatModel;
+  mode: ChatMode;
+  /** Absolute paths. */
+  attachments: string[];
+}
+
+/** One tool call, shown as a line while Claude works. The same id again is an update. */
+export interface ChatStep {
+  id: string;
+  /** "Chạy lệnh", "Tạo file", "Gmail: List Labels". */
+  label: string;
+  /** Command or file name; may be empty. */
+  detail: string;
+  status: "running" | "ok" | "error";
+}
+
+/** A file created or changed in the meeting folder during the turn (not recap.md or app files). */
+export interface ChatFile {
+  name: string;
+  path: string;
+  bytes: number;
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
   at: string;
+  /** File names, on user messages. */
+  attachments: string[];
+  /** On assistant messages. */
+  steps: ChatStep[];
+  /** On assistant messages. */
+  files: ChatFile[];
 }
+
+export interface ChatQuestion {
+  question: string;
+  header: string;
+  multiSelect: boolean;
+  options: { label: string; description: string }[];
+}
+
+/** Claude waits until it is answered. */
+export type ChatRequest =
+  | {
+      id: string;
+      kind: "permission";
+      title: string;
+      /** Full command or readable input. */
+      detail: string;
+      canAlways: boolean;
+    }
+  | { id: string; kind: "question"; questions: ChatQuestion[] };
+
+export type ChatAnswer =
+  /** always: for this meeting's chat only, while the app runs. */
+  | { kind: "permission"; decision: "allow" | "always" | "deny" }
+  /** Question text -> chosen label(s) joined by ", ", or free text. */
+  | { kind: "question"; answers: Record<string, string> };
 
 export interface MeetingDetail extends Meeting {
   segments: Segment[];
@@ -53,6 +117,10 @@ export interface MeetingDetail extends Meeting {
   videoPath: string | null;
   /** True while Claude is running for this meeting (recap or chat). */
   busy: boolean;
+  /** Unanswered requests, steps and text of the running turn, to restore the view. */
+  chatRequests: ChatRequest[];
+  chatSteps: ChatStep[];
+  chatText: string;
 }
 
 export interface Display {
@@ -80,6 +148,9 @@ export interface Settings {
   glossary: string;
   /** Days to keep videos; 0 keeps them forever. */
   videoRetentionDays: number;
+  /** Last used in the chat. */
+  chatModel: ChatModel;
+  chatMode: ChatMode;
 }
 
 export interface Events {
@@ -93,6 +164,10 @@ export interface Events {
   /** Text streamed by Claude. For "recap" this is progress talk, not the recap itself. */
   "claude:delta": { meetingId: string; kind: "recap" | "chat"; text: string };
   "claude:done": { meetingId: string; kind: "recap" | "chat"; error: string | null };
+  "chat:step": { meetingId: string; step: ChatStep };
+  "chat:request": { meetingId: string; request: ChatRequest };
+  /** Answered, cancelled, or the turn ended. */
+  "chat:request-closed": { meetingId: string; requestId: string };
 }
 
 export interface Api {
@@ -116,11 +191,19 @@ export interface Api {
 
   /** Writes the recap again from the transcript. */
   runRecap(id: string): Promise<void>;
-  /** Claude answers, and edits the recap when asked to. */
-  sendChat(id: string, text: string): Promise<void>;
+  /** Claude answers with every tool the user's Claude Code has, and edits the recap when asked to. */
+  sendChat(id: string, text: string, options: ChatOptions): Promise<void>;
+  answerChat(id: string, requestId: string, answer: ChatAnswer): Promise<void>;
+  /** Stopping a chat turn closes open requests and keeps the partial answer, steps and files. */
   cancelClaude(id: string): Promise<void>;
-  /** Opens a full Claude Code session on this meeting in the terminal, for what the chat may not do. */
-  continueInClaude(id: string): Promise<void>;
+  /** Native open dialog; an empty list when cancelled. */
+  pickFiles(): Promise<string[]>;
+  /** Stores a pasted image and returns its path. */
+  saveAttachment(id: string, name: string, dataBase64: string): Promise<string>;
+  /** Only opens files inside the meeting folder. */
+  openFile(id: string, path: string): Promise<void>;
+  /** Opens the same conversation in Claude Desktop. Refused while a turn runs here. */
+  openInClaude(id: string): Promise<void>;
 
   getSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;

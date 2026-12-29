@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { api, type AppStatus, type MeetingDetail } from "../../api";
 import { Icon } from "../../components/Icon";
 import { Transcript } from "../../components/Transcript";
@@ -11,6 +11,7 @@ import { t } from "../../strings";
 import { ChatPanel } from "./ChatPanel";
 import { MoreMenu } from "./MoreMenu";
 import { RecapTab } from "./RecapTab";
+import { useChatWidth } from "./useChatWidth";
 import { useMeetingDetail } from "./useMeetingDetail";
 import { VideoTab, type Seek } from "./VideoTab";
 
@@ -26,6 +27,7 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
   const [seek, setSeek] = useState<Seek | null>(null);
   const [asking, setAsking] = useState<"rewrite" | "remove" | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [chatWidth, setChatWidth] = useChatWidth();
   const [renaming, setRenaming] = useState(false);
   const [showNotice, setShowNotice] = useState(true);
   const { copied, copy } = useCopy(onError);
@@ -72,7 +74,7 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
 
   const settled = detail.status === "ready" || detail.status === "recap_failed";
   return (
-    <main className="meeting-split">
+    <main className="meeting-split" style={chatWidth === null ? undefined : ({ "--chat-w": `${chatWidth}px` } as CSSProperties)}>
       <div className="flex min-h-0 min-w-0 flex-col">
         <header data-tauri-drag-region className="flex h-(--titlebar-h) shrink-0 items-center gap-1 pr-3 pl-(--titlebar-inset)">
           {back}
@@ -132,7 +134,7 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
           {tab === "video" && <VideoTab detail={detail} seek={seek} onJump={jump} />}
         </div>
       </div>
-      <ChatPanel detail={detail} state={state} claude={claude} onJump={jump} onError={onError} />
+      <ChatPanel detail={detail} state={state} claude={claude} onJump={jump} onError={onError} onResize={setChatWidth} />
     </main>
   );
 }

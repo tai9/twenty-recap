@@ -338,7 +338,7 @@ mod tests {
             assert!(s.detail(id, false).is_err(), "{id:?}");
             assert!(s.append_segment(id, &seg(Speaker::Me, 0.0, "x")).is_err(), "{id:?}");
             assert!(s.finalize_transcript(id).is_err(), "{id:?}");
-            assert!(s.append_chat(id, &ChatMessage { role: "user".into(), text: "x".into(), at: String::new() }).is_err());
+            assert!(s.append_chat(id, &ChatMessage { role: "user".into(), text: "x".into(), ..Default::default() }).is_err());
             assert_eq!(s.recap_title(id), None);
         }
         assert!(s.dir("2026-12-29_14-30-05").is_ok());
@@ -432,7 +432,7 @@ mod tests {
         fs::write(dir.join("video.mp4"), "").unwrap();
         fs::write(dir.join("recap.md"), "\n# Chốt lịch phát hành\n\n## Việc\n").unwrap();
         for t in ["a", "b"] {
-            s.append_chat(&id, &ChatMessage { role: "user".into(), text: t.into(), at: String::new() }).unwrap();
+            s.append_chat(&id, &ChatMessage { role: "user".into(), text: t.into(), ..Default::default() }).unwrap();
         }
         let d = s.detail(&id, true).unwrap();
         assert_eq!(d.shots.iter().map(|x| (x.at, x.file.as_str())).collect::<Vec<_>>(), [(1102.0, "shots/00-18-22.jpg"), (3723.0, "shots/01-02-03.jpg")]);
@@ -480,12 +480,31 @@ mod tests {
         fs::write(t.0.join("settings.json"), "{").unwrap();
         assert!(s.prune_videos().is_err());
         assert!(video(&old.id).exists());
-        s.save_settings(&Settings { glossary: "Tauri".into(), video_retention_days: 0 }).unwrap();
+        s.save_settings(&Settings { glossary: "Tauri".into(), video_retention_days: 0, ..Default::default() }).unwrap();
         s.prune_videos().unwrap();
         assert!(video(&old.id).exists());
-        s.save_settings(&Settings { glossary: "Tauri".into(), video_retention_days: 14 }).unwrap();
+        s.save_settings(&Settings { glossary: "Tauri".into(), video_retention_days: 14, ..Default::default() }).unwrap();
         assert_eq!(s.settings().glossary, "Tauri");
         s.prune_videos().unwrap();
         assert!(!video(&old.id).exists() && video(&new.id).exists());
+    }
+}
+
+#[cfg(test)]
+mod compatibility {
+    use super::*;
+
+    #[test]
+    fn data_written_before_the_full_chat_still_reads() {
+        let root = std::env::temp_dir().join(format!("recap-core-old-{}", std::process::id()));
+        let store = Store::open(&root).unwrap();
+        let id = store.create().unwrap().id;
+        fs::write(store.dir(&id).unwrap().join("chat.json"), r#"[{"role":"assistant","text":"chào","at":""}]"#).unwrap();
+        fs::write(root.join("settings.json"), r#"{"glossary":"x","videoRetentionDays":3}"#).unwrap();
+        let chat = store.detail(&id, false).unwrap().chat;
+        assert!(chat.len() == 1 && chat[0].steps.is_empty() && chat[0].files.is_empty() && chat[0].attachments.is_empty());
+        let settings = store.settings();
+        assert_eq!((settings.video_retention_days, settings.chat_model, settings.chat_mode), (3, ChatModel::Default, ChatMode::Edits));
+        fs::remove_dir_all(root).unwrap();
     }
 }

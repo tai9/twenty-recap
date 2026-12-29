@@ -1,5 +1,6 @@
 //! Small rules of the shell that are worth testing on their own.
-use recap_core::model::MeetingStatus;
+use anyhow::Context;
+use recap_core::model::{ChatMode, ChatModel, MeetingStatus};
 use std::path::{Path, PathBuf};
 
 /// Loudness of a chunk as 0..1 on a decibel scale (-60 dBFS and below is silence).
@@ -39,14 +40,42 @@ pub fn recap_outcome(failure: Option<String>, stopped: bool, had_recap: bool) ->
     }
 }
 
-/// What to keep of a chat turn: the answer to save and the error to show. `partial` is what was streamed.
-pub fn chat_outcome(result: Result<String, String>, stopped: bool, partial: String) -> (Option<String>, Option<String>) {
-    match result {
-        Ok(answer) => (Some(answer), None),
-        // Stopping is what the user asked for, not an error.
-        Err(_) if stopped => (Some(partial).filter(|p| !p.trim().is_empty()), None),
-        Err(error) => (None, Some(error)),
+/// The error to show for a chat turn and whether its message is worth keeping. `answered` is true when there is
+/// any text, step or file to keep.
+pub fn chat_outcome(failure: Option<String>, stopped: bool, answered: bool) -> (bool, Option<String>) {
+    // Stopping is what the user asked for, not an error.
+    (answered, if stopped { None } else { failure })
+}
+
+/// The permission mode of the CLI for the user's choice.
+pub fn permission_mode(mode: ChatMode) -> &'static str {
+    match mode {
+        ChatMode::Ask => "manual",
+        ChatMode::Edits => "acceptEdits",
+        ChatMode::Auto => "auto",
     }
+}
+
+/// The model alias to ask for; None leaves the user's default.
+pub fn model_alias(model: ChatModel) -> Option<&'static str> {
+    match model {
+        ChatModel::Default => None,
+        ChatModel::Opus => Some("opus"),
+        ChatModel::Sonnet => Some("sonnet"),
+        ChatModel::Haiku => Some("haiku"),
+    }
+}
+
+/// Carries the conversation on in Claude Desktop, else starts a new session there.
+pub fn open_with_fallback(
+    resume: impl FnOnce() -> anyhow::Result<()>,
+    link: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    if let Err(e) = resume() {
+        eprintln!("open the session in Claude Desktop: {e:#}");
+        link().context("Không mở được Claude Desktop. Hãy cài Claude Desktop rồi thử lại.")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -105,11 +134,30 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_answer_is_saved_as_far_as_it_got() {
-        let stopped = || Err("Đã dừng".to_string());
-        assert_eq!(chat_outcome(stopped(), true, "Còn hai".into()), (Some("Còn hai".into()), None));
-        assert_eq!(chat_outcome(stopped(), true, " \n".into()), (None, None));
-        assert_eq!(chat_outcome(Err("Mất mạng".into()), false, "Còn".into()), (None, Some("Mất mạng".into())));
-        assert_eq!(chat_outcome(Ok("Đủ".into()), true, "Đ".into()), (Some("Đủ".into()), None));
+    fn a_stopped_or_failed_turn_keeps_what_it_got_done() {
+        assert_eq!(chat_outcome(None, false, true), (true, None));
+        // Stopping is what the user asked for, not an error.
+        assert_eq!(chat_outcome(Some("Đã dừng".into()), true, true), (true, None));
+        assert_eq!(chat_outcome(Some("Đã dừng".into()), true, false), (false, None));
+        assert_eq!(chat_outcome(Some("Mất mạng".into()), false, true), (true, Some("Mất mạng".into())));
+        assert_eq!(chat_outcome(Some("Mất mạng".into()), false, false), (false, Some("Mất mạng".into())));
+    }
+
+    #[test]
+    fn chat_choices_map_to_the_cli() {
+        assert_eq!([ChatMode::Ask, ChatMode::Edits, ChatMode::Auto].map(permission_mode), ["manual", "acceptEdits", "auto"]);
+        assert_eq!([ChatModel::Default, ChatModel::Opus, ChatModel::Sonnet, ChatModel::Haiku].map(model_alias),
+            [None, Some("opus"), Some("sonnet"), Some("haiku")]);
+    }
+
+    #[test]
+    fn desktop_falls_back_to_a_new_session_and_says_when_it_is_missing() {
+        let mut linked = false;
+        open_with_fallback(|| Ok(()), || { linked = true; Ok(()) }).unwrap();
+        assert!(!linked);
+        open_with_fallback(|| anyhow::bail!("no session"), || { linked = true; Ok(()) }).unwrap();
+        assert!(linked);
+        let error = open_with_fallback(|| anyhow::bail!("x"), || anyhow::bail!("open exited 1")).unwrap_err();
+        assert!(format!("{error:#}").contains("Claude Desktop"), "{error:#}");
     }
 }

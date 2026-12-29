@@ -182,7 +182,7 @@
 }
 .meeting-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(290px, 33vw, 400px);
+  grid-template-columns: minmax(0, 1fr) clamp(320px, var(--chat-w, clamp(340px, 38vw, 460px)), calc(100vw - 400px));
   height: 100%;
 }
 /* Below the desktop minimum window: stack instead of squeezing. */
@@ -359,6 +359,13 @@
 }
 .prose pre code {
   padding: 0;
+  background: none;
+}
+/* The chat sits on the side colour, where code needs the other one. */
+aside .prose :is(code, pre, blockquote) {
+  background: var(--c-page);
+}
+aside .prose pre code {
   background: none;
 }
 .prose hr {

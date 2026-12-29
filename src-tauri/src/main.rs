@@ -1,14 +1,16 @@
 //! Twenty Recap: the Tauri shell that wires capture, transcription, storage and Claude together.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat;
 mod commands;
-mod continue_in_claude;
+mod files;
 mod jobs;
 mod logic;
 mod menu;
 mod quit;
 mod recording;
 mod state;
+mod watch;
 
 use recap_core::store::Store;
 use std::path::Path;
@@ -31,6 +33,7 @@ fn setup(app: &mut tauri::App) -> anyhow::Result<()> {
     let source = cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")));
     let models = logic::models_dir(&app.path().resource_dir()?, source);
     app.manage(state::App::new(store, data_dir, models));
+    watch::spawn(app.handle().clone());
     Ok(())
 }
 
@@ -44,6 +47,7 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| Ok(setup(app)?))
         .menu(menu::build)
         .on_menu_event(|app, event| {
@@ -74,7 +78,11 @@ fn main() {
             commands::run_recap,
             commands::send_chat,
             commands::cancel_claude,
-            commands::continue_in_claude,
+            commands::answer_chat,
+            commands::pick_files,
+            commands::save_attachment,
+            commands::open_file,
+            commands::open_in_claude,
             commands::get_settings,
             commands::save_settings,
         ])

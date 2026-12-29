@@ -1,15 +1,21 @@
 //! Runs the Claude Code CLI installed on this machine, confined to one meeting folder.
+mod chat;
 mod cli;
+mod guard;
 mod prompt;
+mod protocol;
+
+pub use chat::{Answer, Choice, Control, Event, Question, Request, Step, StepStatus, Turn};
 
 use anyhow::{Context, Result, anyhow, bail};
 use cli::RunError;
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,9 +36,44 @@ pub fn state() -> ClaudeState {
     if status["loggedIn"].as_bool() == Some(true) { ClaudeState::Ready } else { ClaudeState::LoggedOut }
 }
 
-/// The CLI this crate runs, for starting it elsewhere.
-pub fn cli_path() -> Option<std::path::PathBuf> {
-    cli::find()
+/// Blocking, a few seconds: moves the meeting's session into Claude Desktop. Fails when the meeting has no session
+/// made for it, or the CLI cannot hand it over; `desktop_link` is the way then.
+pub fn open_desktop(dir: &Path) -> Result<()> {
+    open_desktop_within(dir, Duration::from_secs(30))
+}
+
+fn open_desktop_within(dir: &Path, timeout: Duration) -> Result<()> {
+    let session = load_session(dir).filter(|s| s.desktop).context("Buổi họp này chưa có phiên mở được trong Claude Desktop.")?;
+    let bin = cli::find().context("Không tìm thấy Claude Code trên máy này.")?;
+    cli::open_desktop(&bin, dir, &session.id, timeout)
+}
+
+/// A link that starts a new Claude Desktop session on the meeting folder. Desktop asks the user to confirm the
+/// folder, and only fills the prompt in; the user sends it.
+pub fn desktop_link(dir: &Path) -> String {
+    let folder = dir.to_string_lossy();
+    format!("claude://code/new?folder={}&q={}", encode(&folder), encode(&prompt::new_desktop_session(&title(dir))))
+}
+
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(b).to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// What Claude Desktop lists the session as, from a folder named like `2026-12-29_21-33-05`.
+fn title(dir: &Path) -> String {
+    let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let mut parts = name.split('_');
+    let date: Vec<&str> = parts.next().unwrap_or_default().split('-').collect();
+    let time: Vec<&str> = parts.next().unwrap_or_default().split('-').collect();
+    match (date.as_slice(), time.as_slice()) {
+        ([_, month, day], [hour, minute, _]) => format!("Cuộc họp {day}/{month}, {hour}:{minute}"),
+        _ => "Cuộc họp".into(),
+    }
 }
 
 /// Handle to stop a run from another thread.
@@ -59,12 +100,18 @@ pub fn recap(dir: &Path, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMu
     let path = dir.join("recap.md");
     let before = snapshot(&path);
     let session = new_session_id();
-    let run = cli::run(dir, &["--session-id", &session], &prompt::recap(dir, glossary), cancel, on_text);
+    let title = title(dir);
+    let prompt = prompt::recap(&title, dir, glossary);
+    let guard = guard::Guard::recap(dir)?;
+    let id = format!("--session-id={session}");
+    let run = cli::run(dir, &[&id, "--name", &title], &prompt, cancel, on_text);
+    // Whatever the outcome, and before anything of ours is saved.
+    guard.restore()?;
     let after = snapshot(&path);
     let written = after != before && after.as_ref().is_some_and(|(_, text)| !text.trim_ascii().is_empty());
 
     let failure = match run {
-        Ok(done) if written => return save_session(dir, done.session_id.as_deref().unwrap_or(&session)),
+        Ok(done) if written => return save_session(dir, done.session_id.as_deref().filter(|s| is_uuid(s)).unwrap_or(&session)),
         Ok(done) => anyhow!("Claude chạy xong nhưng không ghi được recap.md. {}", cli::short(&done.text)),
         Err(error) => error.into_user_error(),
     };
@@ -77,22 +124,39 @@ pub fn recap(dir: &Path, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMu
     Err(failure)
 }
 
-/// Blocking. Answers a question or edits recap.md; returns the full answer. Errors are Vietnamese, for the user.
-pub fn chat(dir: &Path, text: &str, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<String> {
-    if let Some(id) = load_session(dir) {
-        match cli::run(dir, &["--resume", &id], &prompt::chat(text), cancel, on_text) {
-            Err(RunError::Failed { session_lost: true, .. }) => {}
-            run => return finish_chat(dir, &id, run),
+/// Blocking: one chat turn, continuing the meeting's session. Returns the answer. Text, tool steps and requests
+/// arrive through `on_event`; replies to requests are read from `answers`. Errors are Vietnamese, for the user.
+pub fn chat(
+    dir: &Path,
+    turn: &Turn,
+    control: &Control,
+    answers: &Receiver<(String, Answer)>,
+    on_event: &mut dyn FnMut(Event),
+) -> Result<String> {
+    let guard = guard::Guard::chat(dir)?;
+    let run = (|| {
+        // Only a session made for Desktop is carried on: older ones are locked to editing the recap.
+        if let Some(session) = load_session(dir).filter(|s| s.desktop) {
+            let resume = format!("--resume={}", session.id);
+            match protocol::run(dir, &[&resume], turn.text, turn, control, answers, on_event) {
+                Err(RunError::Failed { session_lost: true, .. }) => {}
+                run => return (session.id, run),
+            }
         }
-    }
-    let id = new_session_id();
-    let run = cli::run(dir, &["--session-id", &id], &prompt::chat_in_new_session(text), cancel, on_text);
-    finish_chat(dir, &id, run)
+        let id = new_session_id();
+        let title = title(dir);
+        let text = prompt::new_chat(&title, turn.text);
+        let new = format!("--session-id={id}");
+        let run = protocol::run(dir, &[&new, "--name", &title], &text, turn, control, answers, on_event);
+        (id, run)
+    })();
+    guard.restore()?;
+    finish_chat(dir, &run.0, run.1)
 }
 
 fn finish_chat(dir: &Path, id: &str, run: Result<cli::Done, RunError>) -> Result<String> {
     let done = run.map_err(RunError::into_user_error)?;
-    save_session(dir, done.session_id.as_deref().unwrap_or(id))?;
+    save_session(dir, done.session_id.as_deref().filter(|s| is_uuid(s)).unwrap_or(id))?;
     Ok(done.text)
 }
 
@@ -100,14 +164,40 @@ fn snapshot(path: &Path) -> Option<(SystemTime, Vec<u8>)> {
     Some((fs::metadata(path).ok()?.modified().ok()?, fs::read(path).ok()?))
 }
 
-fn load_session(dir: &Path) -> Option<String> {
-    let json: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("claude.json")).ok()?).ok()?;
-    json["sessionId"].as_str().map(str::to_owned)
+struct Session {
+    id: String,
+    /// Made with the flags that let Claude Desktop take it over; older sessions were not.
+    desktop: bool,
 }
 
+/// `<data>/sessions/<meeting>.json`: outside the folder Claude can write in.
+fn session_file(dir: &Path) -> Option<PathBuf> {
+    let mut name = dir.file_name()?.to_os_string();
+    name.push(".json");
+    Some(dir.parent()?.parent()?.join("sessions").join(name))
+}
+
+/// The id ends up on a command line, so nothing but a UUID is taken: not a flag, not anything with a space.
+fn is_uuid(id: &str) -> bool {
+    id.len() == 36 && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+fn load_session(dir: &Path) -> Option<Session> {
+    // Meetings recorded before kept it in their folder.
+    let saved = session_file(dir).filter(|f| f.exists()).unwrap_or_else(|| dir.join("claude.json"));
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(saved).ok()?).ok()?;
+    let id = json["sessionId"].as_str().filter(|s| is_uuid(s))?.to_owned();
+    Some(Session { id, desktop: json["desktop"] == true })
+}
+
+/// Every session saved from here on was made for Desktop.
 fn save_session(dir: &Path, id: &str) -> Result<()> {
-    let json = serde_json::json!({ "sessionId": id }).to_string();
-    fs::write(dir.join("claude.json"), json).context("Không lưu được claude.json")
+    let file = session_file(dir).context("Thư mục cuộc họp không hợp lệ")?;
+    let json = serde_json::json!({ "sessionId": id, "desktop": true });
+    file.parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(&file, json.to_string()))
+        .context("Không lưu được phiên Claude")
 }
 
 /// A random UUID v4; `RandomState` is randomly keyed, which is enough for a session name.

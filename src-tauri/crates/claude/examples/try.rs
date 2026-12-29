@@ -1,6 +1,6 @@
 //! One real run against the installed CLI (uses the plan's quota): a recap, a question and an edit.
 //! `cargo run -p recap-claude --example try [meeting-dir]`; without a folder a sample one is made and removed.
-use recap_claude::{Cancel, ClaudeState, chat, recap, state};
+use recap_claude::{Cancel, ClaudeState, Control, Event, Turn, chat, recap, state};
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -63,7 +63,14 @@ fn main() -> anyhow::Result<()> {
         ] {
             println!("\n=== chat: {question}");
             let start = Instant::now();
-            chat(&dir, question, &cancel, &mut stream)?;
+            // No answers are sent: a turn that asks for something would wait until stopped.
+            let (_answers, receiver) = std::sync::mpsc::channel();
+            let turn = Turn { text: question, model: None, mode: "acceptEdits" };
+            chat(&dir, &turn, &Control::default(), &receiver, &mut |event| {
+                if let Event::Text(text) = event {
+                    stream(&text);
+                }
+            })?;
             println!("\n--- {:.1?}", start.elapsed());
         }
         println!("\n=== recap.md after the edit\n{}", std::fs::read_to_string(dir.join("recap.md"))?);

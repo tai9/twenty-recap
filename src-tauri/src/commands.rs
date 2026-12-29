@@ -1,14 +1,16 @@
 //! The commands of src/api/index.ts. All run off the main thread; errors are Vietnamese text for the user.
-use crate::logic::is_processing;
+use crate::logic::{is_processing, open_with_fallback};
 use crate::state::{self, lock};
-use crate::{continue_in_claude as handoff, jobs, recording};
+use crate::{chat, files, jobs, recording, watch};
 use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
 use recap_capture::{Display, Kind, Permission};
 use recap_claude::ClaudeState;
-use recap_core::model::{Meeting, MeetingDetail, Settings};
+use recap_core::model::{ChatStep, Meeting, MeetingDetail, Settings};
 use serde::Serialize;
 use std::path::Path;
 use tauri::AppHandle;
+use tauri_plugin_dialog::DialogExt;
 
 type Reply<T> = Result<T, String>;
 
@@ -108,11 +110,32 @@ pub async fn list_meetings(app: AppHandle) -> Reply<Vec<Meeting>> {
     blocking(move || state::get(&app).store.list().context("Không đọc được danh sách buổi họp")).await
 }
 
+/// A meeting as the UI shows it, including the chat turn in progress.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Detail {
+    #[serde(flatten)]
+    meeting: MeetingDetail,
+    chat_requests: Vec<recap_claude::Request>,
+    chat_steps: Vec<ChatStep>,
+    chat_text: String,
+}
+
 #[tauri::command]
-pub async fn get_meeting(app: AppHandle, id: String) -> Reply<MeetingDetail> {
+pub async fn get_meeting(app: AppHandle, id: String) -> Reply<Detail> {
     blocking(move || {
         let state = state::get(&app);
-        state.store.detail(&id, state.busy(&id)).context("Không đọc được buổi họp")
+        if !state.busy(&id) && !is_processing(state.store.get(&id).context("Không đọc được buổi họp")?.status) {
+            // The title may have changed in Claude Desktop while this meeting was not being watched.
+            state.refresh(&app, &id, false)?;
+        }
+        watch::watch(&state, &id);
+        let meeting = state.store.detail(&id, state.busy(&id)).context("Không đọc được buổi họp")?;
+        let (chat_requests, chat_steps, chat_text) = lock(&state.live)
+            .get(&id)
+            .map(|l| (l.requests.clone(), l.steps.clone(), l.text.clone()))
+            .unwrap_or_default();
+        Ok(Detail { meeting, chat_requests, chat_steps, chat_text })
     })
     .await
 }
@@ -153,8 +176,47 @@ pub async fn run_recap(app: AppHandle, id: String) -> Reply<()> {
 }
 
 #[tauri::command]
-pub async fn send_chat(app: AppHandle, id: String, text: String) -> Reply<()> {
-    blocking(move || jobs::send_chat(&app, &id, text)).await
+pub async fn send_chat(app: AppHandle, id: String, text: String, options: chat::Options) -> Reply<()> {
+    blocking(move || chat::send(&app, &id, text, options)).await
+}
+
+#[tauri::command]
+pub async fn answer_chat(app: AppHandle, id: String, request_id: String, answer: chat::Reply) -> Reply<()> {
+    blocking(move || chat::answer(&state::get(&app), &id, &request_id, answer)).await
+}
+
+#[tauri::command]
+pub async fn pick_files(app: AppHandle) -> Reply<Vec<std::path::PathBuf>> {
+    blocking(move || {
+        let picked = app.dialog().file().blocking_pick_files().unwrap_or_default();
+        picked.into_iter().map(|f| f.into_path().context("Không đọc được đường dẫn đã chọn")).collect()
+    })
+    .await
+}
+
+/// Stores a pasted image and returns its path, to be sent as an attachment.
+#[tauri::command]
+pub async fn save_attachment(app: AppHandle, id: String, name: String, data: String) -> Reply<std::path::PathBuf> {
+    blocking(move || {
+        let state = state::get(&app);
+        let status = state.store.get(&id).context("Không đọc được buổi họp")?.status;
+        // Writing the recap removes whatever appears in the folder.
+        if is_processing(status) {
+            bail!("Hãy đợi biên bản viết xong.");
+        }
+        let data = base64::engine::general_purpose::STANDARD.decode(data).context("Tệp dán vào bị hỏng")?;
+        files::attach(&state.store.dir(&id)?, &name, &data)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_file(app: AppHandle, id: String, path: std::path::PathBuf) -> Reply<()> {
+    blocking(move || match files::openable(&state::get(&app).store.dir(&id)?, &path)? {
+        files::Open::Launch(file) => open(&[file.as_os_str()]),
+        files::Open::Reveal(file) => open(&["-R".as_ref(), file.as_os_str()]),
+    })
+    .await
 }
 
 #[tauri::command]
@@ -166,21 +228,23 @@ pub async fn cancel_claude(app: AppHandle, id: String) -> Reply<()> {
     .await
 }
 
-/// Opens a full Claude Code session on this meeting in the user's terminal.
+/// Carries this meeting's conversation on in Claude Desktop.
 #[tauri::command]
-pub async fn continue_in_claude(app: AppHandle, id: String) -> Reply<()> {
+pub async fn open_in_claude(app: AppHandle, id: String) -> Reply<()> {
     blocking(move || {
         let state = state::get(&app);
-        state.store.get(&id).context("Không đọc được buổi họp")?;
-        match recap_claude::state() {
-            ClaudeState::Ready => {}
-            ClaudeState::Missing => bail!("Không tìm thấy Claude Code trên máy này. Hãy cài Claude Code rồi thử lại."),
-            ClaudeState::LoggedOut => bail!("Claude chưa đăng nhập. Mở Claude Code và đăng nhập lại."),
+        if is_processing(state.store.get(&id).context("Không đọc được buổi họp")?.status) {
+            bail!("Hãy đợi biên bản viết xong.");
         }
-        let cli = recap_claude::cli_path().context("Không tìm thấy Claude Code trên máy này.")?;
-        let meetings = state.data_dir.join("meetings");
-        let file = handoff::write(&state.data_dir, &handoff::script(&cli, &meetings, &id)?)?;
-        open(&[file.as_os_str()])
+        let dir = state.store.dir(&id)?;
+        // One writer per session: held while it is handed over.
+        state.claim(&id)?;
+        let opened = open_with_fallback(
+            || recap_claude::open_desktop(&dir),
+            || open(&[recap_claude::desktop_link(&dir).as_ref()]),
+        );
+        state.release(&id);
+        opened
     })
     .await
 }

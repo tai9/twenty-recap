@@ -46,12 +46,62 @@ pub struct Shot {
     pub path: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepStatus {
+    Running,
+    Ok,
+    Error,
+}
+
+/// One tool call of an answer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatStep {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub status: StepStatus,
+}
+
+/// A file made or changed in the meeting folder during a turn.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatFile {
+    pub name: String,
+    pub path: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ChatMessage {
     /// "user" or "assistant".
     pub role: String,
     pub text: String,
     pub at: String,
+    /// File names, on the user's messages.
+    pub attachments: Vec<String>,
+    pub steps: Vec<ChatStep>,
+    pub files: Vec<ChatFile>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatModel {
+    #[default]
+    Default,
+    Opus,
+    Sonnet,
+    Haiku,
+}
+
+/// Ask: approve everything that changes something. Edits: files in the meeting folder are free. Auto: Claude Code's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatMode {
+    Ask,
+    #[default]
+    Edits,
+    Auto,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -72,10 +122,18 @@ pub struct MeetingDetail {
 pub struct Settings {
     pub glossary: String,
     pub video_retention_days: u32,
+    /// The last choices made in the chat.
+    pub chat_model: ChatModel,
+    pub chat_mode: ChatMode,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { glossary: String::new(), video_retention_days: 14 }
+        Settings {
+            glossary: String::new(),
+            video_retention_days: 14,
+            chat_model: ChatModel::default(),
+            chat_mode: ChatMode::default(),
+        }
     }
 }

@@ -22,20 +22,28 @@ pnpm tauri build --bundles app     # src-tauri/target/release/bundle/macos/Twent
 
 `pnpm dev` alone runs the UI in a browser on fake data.
 
-## Continue in Claude
+## Chat and Claude Desktop
 
-The chat inside the app can only read the meeting folder and edit the recap. **Làm tiếp trong Claude** opens a full
-Claude Code session in your terminal (your skills, connectors and browser) with the `meetings` folder as its working
-directory, in `auto` permission mode. The transcript is other people's words, so keep an eye on what it does.
+The chat in a meeting is a full Claude Code session: your settings, skills and connectors, files and commands, with
+the meeting folder as its working directory. You choose the model and how much it may do without asking ("ask",
+"edits", "auto"). Rules already allowed in your own Claude Code settings are not asked again, in any of the three.
+"Always allow" lasts for that meeting while the app runs.
+
+**Tiếp tục trong Claude Desktop** opens the same conversation in Claude Desktop. A meeting without a session that can
+be moved starts a new one there instead. Edits to the recap made in Desktop show up in the app.
+
+The transcript is other people's words, so read what Claude asks to do before allowing it. Writing the recap is locked
+to the meeting folder; files it was not meant to add are moved to `quarantine/` and changes to the app's own files are
+undone.
 
 ## Data
 
 Everything is in `~/Library/Application Support/com.twentylabs.recap/`: `settings.json` and one folder per meeting in
-`meetings/` (video, transcript, recap, chat, screenshots). Old videos are removed after the retention period set in
+`meetings/` (video, transcript, recap, chat, screenshots, attachments and files Claude made), plus `sessions/`. Old videos are removed after the retention period set in
 the app (14 days by default). Deleted and discarded meetings go to the Trash.
 
-The transcript is made on this Mac. For the recap and the chat, Claude Code reads the transcript and screenshots and
-sends them to Anthropic.
+The transcript is made on this Mac. For the recap and the chat, Claude Code reads the meeting files and sends them to
+Anthropic.
 
 ## Permissions
 

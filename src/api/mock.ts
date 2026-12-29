@@ -1,8 +1,12 @@
 /**
  * Fake backend for `pnpm dev` in a plain browser. Pick a case with ?scenario=
+ * In the chat: "excel" asks to run a command and makes a file, "email" asks a question, "sửa" edits the recap.
  * empty | no-permission | no-mic | no-claude | logged-out | failed | low-disk | load-error
  */
-import type { Api, AppStatus, ChatMessage, Events, Meeting, MeetingDetail, Segment, Settings, Shot } from "./types";
+import type {
+  Api, AppStatus, ChatAnswer, ChatFile, ChatMessage, ChatOptions, ChatRequest, ChatStep, Events, Meeting, MeetingDetail, Segment,
+  Settings, Shot,
+} from "./types";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -125,9 +129,31 @@ function makeMeeting(id: string, title: string, startedAt: string, durationSec: 
     status: "ready", error: null, hasVideo: true,
     segments: toSegments(LINES), recap: RECAP, chat: [], shots: SHOTS,
     videoPath: "mock/video.mp4", busy: false,
+    chatRequests: [], chatSteps: [], chatText: "",
     ...extra,
   };
 }
+
+const message = (role: ChatMessage["role"], text: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
+  role, text, at: new Date().toISOString(), attachments: [], steps: [], files: [], ...extra,
+});
+
+const EXPORT_COMMAND = `python3 - <<'PY'
+from openpyxl import Workbook
+from openpyxl.styles import Font
+
+book = Workbook()
+sheet = book.active
+sheet.title = "Việc cần làm"
+sheet.append(["Việc", "Người làm", "Hạn"])
+for cell in sheet[1]:
+    cell.font = Font(bold=True)
+sheet.append(["Lọc lại event trùng trên Android", "Linh", "31/12"])
+sheet.append(["Sửa prototype checkout", "Thảo", "2/1"])
+sheet.append(["Cache phí ship, đo lại p95", "Huy", "6/1"])
+sheet.append(["Viết kịch bản tắt flag", "Tôi", "9/1"])
+book.save("viec-can-lam.xlsx")
+PY`;
 
 const CLAUDE_ERROR = "Claude báo đã hết hạn mức sử dụng. Thử lại sau 15:00.";
 
@@ -135,8 +161,8 @@ function seed(): MeetingDetail[] {
   return [
     makeMeeting("m1", "Sprint planning 2.4: checkout mới", daysAgo(0, 9, 32), 2832, {
       chat: [
-        { role: "user", text: "Tôi phải làm gì, hạn khi nào?", at: daysAgo(0, 10, 30) },
-        { role: "assistant", text: "Bạn có **hai việc**:\n\n- Viết kịch bản tắt flag và phân người trực, hạn thứ Sáu 9/1 [36:45].\n- Hỏi team support ai trả lời CSKH trong hai ngày rollout đầu [41:15]. Việc này chưa có hạn.", at: daysAgo(0, 10, 31) },
+        { role: "user", text: "Tôi phải làm gì, hạn khi nào?", at: daysAgo(0, 10, 30), attachments: [], steps: [], files: [] },
+        { role: "assistant", text: "Bạn có **hai việc**:\n\n- Viết kịch bản tắt flag và phân người trực, hạn thứ Sáu 9/1 [36:45].\n- Hỏi team support ai trả lời CSKH trong hai ngày rollout đầu [41:15]. Việc này chưa có hạn.", at: daysAgo(0, 10, 31), attachments: [], steps: [], files: [] },
       ],
     }),
     makeMeeting("m2", "1:1 với Thảo", daysAgo(1, 16, 0), 1710),
@@ -153,7 +179,10 @@ export function createMockApi(): Api {
   const store = new Map((scenario === "empty" ? [] : seed()).map((m) => [m.id, m]));
   const listeners = new Map<string, Set<(payload: never) => void>>();
   const cancelled = new Set<string>();
-  let settings: Settings = { glossary: "PostHog\nLotus Logistics\ncheckout_v2, MoMo, CSKH", videoRetentionDays: 30 };
+  /** Open requests, by request id; null means the turn was stopped. */
+  const waiting = new Map<string, (answer: ChatAnswer | null) => void>();
+  const always = new Set<string>();
+  let settings: Settings = { glossary: "PostHog\nLotus Logistics\ncheckout_v2, MoMo, CSKH", videoRetentionDays: 30, chatModel: "default", chatMode: "edits" };
   let active: MeetingDetail | null = null;
   let timer = 0;
 
@@ -191,6 +220,7 @@ export function createMockApi(): Api {
       if (cancelled.has(id)) break;
       await wait(45);
       sent += piece;
+      if (kind === "chat") find(id).chatText += piece;
       emit("claude:delta", { meetingId: id, kind, text: piece });
     }
     return sent;
@@ -212,6 +242,91 @@ export function createMockApi(): Api {
       ? { status: "recap_failed", error, busy: false }
       : { status: "ready", recap: RECAP.replace(/^# .*$/m, `# ${meeting.title}`), busy: false });
     emit("claude:done", { meetingId: meeting.id, kind: "recap", error });
+  }
+
+  function putStep(meeting: MeetingDetail, step: ChatStep) {
+    meeting.chatSteps = [...meeting.chatSteps.filter((s) => s.id !== step.id), step];
+    emit("chat:step", { meetingId: meeting.id, step });
+  }
+  async function doStep(meeting: MeetingDetail, label: string, detail: string, ms = 900) {
+    if (cancelled.has(meeting.id)) return;
+    const step = { id: crypto.randomUUID(), label, detail };
+    putStep(meeting, { ...step, status: "running" });
+    await wait(ms);
+    putStep(meeting, { ...step, status: cancelled.has(meeting.id) ? "error" : "ok" });
+  }
+  async function ask(meeting: MeetingDetail, request: ChatRequest): Promise<ChatAnswer | null> {
+    if (cancelled.has(meeting.id)) return null;
+    meeting.chatRequests = [...meeting.chatRequests, request];
+    emit("chat:request", { meetingId: meeting.id, request });
+    const answer = await new Promise<ChatAnswer | null>((resolve) => waiting.set(request.id, resolve));
+    waiting.delete(request.id);
+    meeting.chatRequests = meeting.chatRequests.filter((r) => r.id !== request.id);
+    emit("chat:request-closed", { meetingId: meeting.id, requestId: request.id });
+    return answer;
+  }
+
+  async function runTurn(meeting: MeetingDetail, text: string, options: ChatOptions) {
+    const { id } = meeting;
+    const files: ChatFile[] = [];
+    const say = (words: string) => stream(id, "chat", words);
+    let recap = meeting.recap;
+    await wait(700);
+    if (/excel|xlsx/i.test(text)) {
+      await doStep(meeting, "Đọc file", "recap.md", 600);
+      await doStep(meeting, "Đọc file", "transcript.md", 600);
+      const step = { id: crypto.randomUUID(), label: "Chạy lệnh", detail: EXPORT_COMMAND };
+      if (!cancelled.has(id)) putStep(meeting, { ...step, status: "running" });
+      const free = options.mode === "auto" || always.has(id);
+      const answer: ChatAnswer | null = free
+        ? { kind: "permission", decision: "allow" }
+        : await ask(meeting, { id: crypto.randomUUID(), kind: "permission", title: "Chạy lệnh", detail: EXPORT_COMMAND, canAlways: true });
+      const allowed = answer?.kind === "permission" && answer.decision !== "deny" && !cancelled.has(id);
+      if (allowed) await wait(900);
+      if (answer) putStep(meeting, { ...step, status: allowed ? "ok" : "error" });
+      if (allowed) {
+        await doStep(meeting, "Kiểm tra file", "viec-can-lam.xlsx", 600);
+        files.push({ name: "viec-can-lam.xlsx", path: "/Users/demo/meeting/viec-can-lam.xlsx", bytes: 8_640 });
+        await say("Đã xuất **4 việc** ra file Excel.\n\n| Việc | Người làm | Hạn |\n| --- | --- | --- |\n| Lọc event trùng | Linh | 31/12 |\n| Sửa prototype | Thảo | 2/1 |\n| Cache phí ship | Huy | 6/1 |\n| Kịch bản tắt flag | Tôi | 9/1 |\n\nMuốn đưa vào Google Sheets thì dán công thức này:\n\n```\n=IMPORTRANGE(\"viec-can-lam\"; \"A1:C5\")\n```\n");
+      } else if (answer) {
+        await say("Bạn đã từ chối chạy lệnh nên tôi chưa tạo file. Tôi có thể ghi danh sách việc thành bảng ngay trong biên bản, không cần chạy lệnh.");
+      }
+    } else if (/email/i.test(text)) {
+      await doStep(meeting, "Đọc file", "recap.md");
+      const answer = await ask(meeting, {
+        id: crypto.randomUUID(),
+        kind: "question",
+        questions: [
+          { question: "Email này gửi cho ai?", header: "Người nhận", multiSelect: false, options: [
+            { label: "Cả nhóm dự án", description: "Linh, Huy, Thảo" },
+            { label: "Ban giám đốc", description: "Ngắn hơn, tập trung vào ngày phát hành và rủi ro" },
+          ] },
+          { question: "Cần có những phần nào?", header: "Nội dung", multiSelect: true, options: [
+            { label: "Quyết định", description: "" },
+            { label: "Việc cần làm", description: "" },
+            { label: "Điểm chưa chốt", description: "" },
+          ] },
+        ],
+      });
+      if (answer?.kind === "question") {
+        const [to, parts] = Object.values(answer.answers);
+        await say(`**Tiêu đề:** Kết quả họp sprint 2.4\n\nGửi ${to},\n\nCheckout một trang sẽ ra ngày 15/1, rollout 20% trong hai ngày đầu [33:20]. Email gồm: ${parts}.`);
+      }
+    } else if (/sửa|rút|thêm|đổi/i.test(text)) {
+      await doStep(meeting, "Đọc file", "recap.md");
+      await doStep(meeting, "Sửa file", "recap.md");
+      await say("Đã sửa biên bản: ngày phát hành ghi rõ là **thứ Năm 15/1 lúc 10:00**, và thêm bạn là người chốt lịch trực CSKH [41:15].");
+      recap = recap
+        ?.replace("**thứ Năm 15/1**", "**thứ Năm 15/1 lúc 10:00**")
+        .replace("- Ai trả lời CSKH trong hai ngày rollout đầu tiên [41:15].", "- Ai trả lời CSKH trong hai ngày rollout đầu tiên. Bạn là người chốt [41:15].") ?? null;
+    } else {
+      await say("Còn **hai điều** chưa chốt:\n\n- Người trả lời CSKH trong hai ngày rollout đầu [41:15].\n- Có gửi push báo tính năng mới hay không [43:00].\n\nNgoài ra, cache phí ship chưa xử lý trường hợp đổi bảng giá giữa ngày [21:48].");
+    }
+    const steps = meeting.chatSteps.map((s): ChatStep => (s.status === "running" ? { ...s, status: "error" } : s));
+    if (meeting.chatText || steps.length > 0) meeting.chat.push(message("assistant", meeting.chatText, { steps, files }));
+    Object.assign(meeting, { busy: false, chatText: "", chatSteps: [], chatRequests: [] });
+    if (recap !== meeting.recap && !cancelled.has(id)) update(meeting, { recap });
+    emit("claude:done", { meetingId: id, kind: "chat", error: null });
   }
 
   return {
@@ -294,34 +409,40 @@ export function createMockApi(): Api {
     },
 
     runRecap: async (id) => void writeRecap(find(id)),
-    sendChat: async (id, text) => {
+    sendChat: async (id, text, options) => {
       const meeting = find(id);
+      if (meeting.busy) throw "Claude đang trả lời. Chờ xong hoặc bấm dừng.";
       cancelled.delete(id);
-      meeting.busy = true;
-      const message = (role: ChatMessage["role"], body: string): ChatMessage => ({ role, text: body, at: new Date().toISOString() });
-      meeting.chat.push(message("user", text));
-      await wait(900);
-      const edits = /sửa|rút|thêm|đổi/i.test(text);
-      const answer = await stream(id, "chat", edits
-        ? "Đã sửa biên bản: ngày phát hành ghi rõ là **thứ Năm 15/1 lúc 10:00**, và thêm bạn là người chốt lịch trực CSKH [41:15]."
-        : "Còn **hai điều** chưa chốt:\n\n- Người trả lời CSKH trong hai ngày rollout đầu [41:15].\n- Có gửi push báo tính năng mới hay không [43:00].\n\nNgoài ra, cache phí ship chưa xử lý trường hợp đổi bảng giá giữa ngày [21:48].");
-      meeting.chat.push(message("assistant", answer));
-      meeting.busy = false;
-      if (edits && !cancelled.has(id) && meeting.recap) {
-        update(meeting, {
-          recap: meeting.recap
-            .replace("**thứ Năm 15/1**", "**thứ Năm 15/1 lúc 10:00**")
-            .replace("- Ai trả lời CSKH trong hai ngày rollout đầu tiên [41:15].", "- Ai trả lời CSKH trong hai ngày rollout đầu tiên. Bạn là người chốt [41:15]."),
-        });
-      }
-      emit("claude:done", { meetingId: id, kind: "chat", error: null });
+      Object.assign(meeting, { busy: true, chatText: "", chatSteps: [], chatRequests: [] });
+      meeting.chat.push(message("user", text, { attachments: options.attachments.map((path) => path.split("/").pop() ?? path) }));
+      void runTurn(meeting, text, options);
     },
-    cancelClaude: async (id) => void cancelled.add(id),
-    continueInClaude: async (id) => {
-      await wait(300);
-      find(id);
-      if (status.claude === "missing") throw "Không tìm thấy Claude Code trên máy này. Hãy cài Claude Code rồi thử lại.";
-      if (status.claude === "logged_out") throw "Claude chưa đăng nhập. Mở Claude Code và đăng nhập lại.";
+    answerChat: async (id, requestId, answer) => {
+      await wait(200);
+      const settle = waiting.get(requestId);
+      if (!settle) throw "Yêu cầu này đã đóng.";
+      if (answer.kind === "permission" && answer.decision === "always") always.add(id);
+      settle(answer);
+    },
+    cancelClaude: async (id) => {
+      cancelled.add(id);
+      for (const request of [...find(id).chatRequests]) waiting.get(request.id)?.(null);
+    },
+    pickFiles: async () => {
+      await wait(200);
+      return ["/Users/demo/Documents/bang-gia-ship-2026.pdf"];
+    },
+    saveAttachment: async (_id, name) => {
+      await wait(400);
+      return `/Users/demo/meeting/attachments/${name}`;
+    },
+    openFile: async () => {
+      throw "Chỉ mở được file trong app thật.";
+    },
+    openInClaude: async (id) => {
+      await wait(900);
+      if (find(id).busy) throw "Claude đang trả lời trong app. Chờ xong rồi mở tiếp.";
+      throw "Không tìm thấy Claude Desktop trên máy này.";
     },
 
     getSettings: async () => {

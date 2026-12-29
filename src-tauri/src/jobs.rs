@@ -1,10 +1,10 @@
 //! Background work after a recording: finishing the transcript, and Claude runs (recap and chat).
-use crate::logic::{chat_outcome, is_processing, recap_outcome};
+use crate::logic::{is_processing, recap_outcome};
 use crate::state::{self, emit, lock};
 use anyhow::{Context, Result, bail};
 use recap_claude::Cancel;
 use recap_core::asr::Transcriber;
-use recap_core::model::{ChatMessage, MeetingStatus};
+use recap_core::model::MeetingStatus;
 use serde_json::json;
 use std::thread;
 use tauri::AppHandle;
@@ -96,12 +96,12 @@ pub fn run_recap(app: &AppHandle, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn delta(app: &AppHandle, id: &str, kind: &str, text: &str) {
-    emit(app, "claude:delta", json!({ "meetingId": id, "kind": kind, "text": text }));
+fn delta(app: &AppHandle, id: &str, text: &str) {
+    emit(app, "claude:delta", json!({ "meetingId": id, "kind": "recap", "text": text }));
 }
 
-fn done(app: &AppHandle, id: &str, kind: &str, error: Option<&str>) {
-    emit(app, "claude:done", json!({ "meetingId": id, "kind": kind, "error": error }));
+fn done(app: &AppHandle, id: &str, error: Option<&str>) {
+    emit(app, "claude:done", json!({ "meetingId": id, "kind": "recap", "error": error }));
 }
 
 fn run_claimed_recap(app: &AppHandle, id: &str, cancel: &Cancel) {
@@ -110,10 +110,10 @@ fn run_claimed_recap(app: &AppHandle, id: &str, cancel: &Cancel) {
     let dir = state.store.dir(id);
     let had_recap = dir.as_ref().is_ok_and(|d| d.join("recap.md").is_file());
     let result = dir.and_then(|dir| {
-        recap_claude::recap(&dir, &glossary, cancel, &mut |text| delta(app, id, "recap", text))?;
+        recap_claude::recap(&dir, &glossary, cancel, &mut |text| delta(app, id, text))?;
         Ok(dir)
     });
-    let stopped = state.release(id);
+    let stopped = state.finish(app, id);
     let failure = result.as_ref().err().map(|e| format!("{e:#}"));
     let (status, error) = recap_outcome(failure, stopped, had_recap);
     let saved = state.edit(app, id, |m| {
@@ -127,53 +127,5 @@ fn run_claimed_recap(app: &AppHandle, id: &str, cancel: &Cancel) {
         eprintln!("save recap result: {e:#}");
     }
     let stop_note = (stopped && result.is_err()).then_some("Đã dừng theo yêu cầu");
-    done(app, id, "recap", error.as_deref().or(stop_note));
-}
-
-fn message(role: &str, text: String) -> ChatMessage {
-    ChatMessage { role: role.into(), text, at: chrono::Local::now().to_rfc3339() }
-}
-
-/// Saves the question and returns; the answer arrives through events.
-pub fn send_chat(app: &AppHandle, id: &str, text: String) -> Result<()> {
-    let state = state::get(app);
-    if text.trim().is_empty() {
-        bail!("Tin nhắn đang trống.");
-    }
-    if is_processing(state.store.get(id).context("Không đọc được buổi họp")?.status) {
-        bail!("Hãy đợi biên bản viết xong rồi hỏi Claude.");
-    }
-    let cancel = state.claim(id)?;
-    if let Err(e) = state.store.append_chat(id, &message("user", text.clone())) {
-        state.release(id);
-        return Err(e.context("Không lưu được tin nhắn"));
-    }
-    let (app, id) = (app.clone(), id.to_string());
-    thread::spawn(move || {
-        let state = state::get(&app);
-        let mut partial = String::new();
-        let result = state.store.dir(&id).and_then(|dir| {
-            recap_claude::chat(&dir, &text, &cancel, &mut |piece| {
-                partial.push_str(piece);
-                delta(&app, &id, "chat", piece);
-            })
-        });
-        // Saved before the run is released, so the next question cannot slip in ahead of this answer.
-        let stopped = state.stopped(&id);
-        let (answer, mut error) = chat_outcome(result.map_err(|e| format!("{e:#}")), stopped, partial);
-        if let Some(answer) = answer
-            && let Err(e) = state.store.append_chat(&id, &message("assistant", answer))
-        {
-            error = Some(format!("Không lưu được câu trả lời: {e:#}"));
-        }
-        state.release(&id);
-        done(&app, &id, "chat", error.as_deref());
-        // Claude may have edited the recap, including its title, even when the run failed halfway.
-        if let Ok(dir) = state.store.dir(&id) {
-            if let Err(e) = state.edit(&app, &id, |m| state.retitle(&dir, m)) {
-                eprintln!("after chat: {e:#}");
-            }
-        }
-    });
-    Ok(())
+    done(app, id, error.as_deref().or(stop_note));
 }

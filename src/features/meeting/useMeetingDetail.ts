@@ -4,26 +4,23 @@ import { errorText } from "../../lib/errors";
 import { useApiEvent, useWindowFocus } from "../../lib/hooks";
 import { linesOf } from "../../lib/remark";
 import { mergeSegments } from "../../lib/segments";
+import { useChatTurn } from "./useChatTurn";
 
 /** One meeting, kept fresh from events, plus whatever Claude is saying right now. */
 export function useMeetingDetail(id: string) {
   const [detail, setDetail] = useState<MeetingDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState("");
-  const [reply, setReply] = useState("");
-  /** The message being answered; null when chat is idle. */
-  const [asked, setAsked] = useState<string | null>(null);
-  const [chatError, setChatError] = useState<string | null>(null);
   /** Lines of the recap before the last edit made through chat. */
   const [before, setBefore] = useState<ReadonlySet<string> | null>(null);
   const request = useRef(0);
   const current = useRef<MeetingDetail | null>(null);
 
-  const refetch = useCallback(async () => {
+  const refetch = useCallback(async (): Promise<boolean> => {
     const mine = ++request.current;
     try {
       const next = await api.getMeeting(id);
-      if (mine !== request.current) return;
+      if (mine !== request.current) return true;
       const prev = current.current;
       if (prev?.recap && next.recap && prev.recap !== next.recap && prev.status === "ready" && next.status === "ready") {
         setBefore(linesOf(prev.recap));
@@ -31,8 +28,10 @@ export function useMeetingDetail(id: string) {
       current.current = next;
       setDetail(next);
       setError(null);
+      return true;
     } catch (e) {
       if (mine === request.current) setError(errorText(e));
+      return false;
     }
   }, [id]);
 
@@ -59,35 +58,12 @@ export function useMeetingDetail(id: string) {
     if (meetingId === id) setDetail((d) => d && { ...d, segments: mergeSegments(d.segments, [segment]) });
   });
   useApiEvent("claude:delta", ({ meetingId, kind, text }) => {
-    if (meetingId !== id) return;
-    if (kind === "recap") setProgress((p) => p + text);
-    else setReply((r) => r + text);
+    if (meetingId === id && kind === "recap") setProgress((p) => p + text);
   });
-  useApiEvent("claude:done", ({ meetingId, kind, error: failure }) => {
-    if (meetingId !== id) return;
-    if (kind === "chat") setChatError(failure);
-    // Swap the streamed text for the saved one only after it arrived, so nothing blinks.
-    void refetch().then(() => {
-      if (kind === "recap") {
-        setProgress("");
-      } else {
-        setReply("");
-        setAsked(null);
-      }
-    });
+  useApiEvent("claude:done", ({ meetingId, kind }) => {
+    if (meetingId === id && kind === "recap") void refetch().then(() => setProgress(""));
   });
-
-  const send = async (text: string) => {
-    setChatError(null);
-    setReply("");
-    setAsked(text);
-    try {
-      await api.sendChat(id, text);
-    } catch (e) {
-      setChatError(errorText(e));
-      setAsked(null);
-    }
-  };
+  const chat = useChatTurn(id, detail, refetch);
 
   const runRecap = async () => {
     setProgress("");
@@ -95,7 +71,7 @@ export function useMeetingDetail(id: string) {
     await refetch();
   };
 
-  return { detail, error, progress, reply, asked, chatError, before, refetch, send, runRecap };
+  return { detail, error, progress, chat, before, refetch, runRecap };
 }
 
 export type MeetingState = ReturnType<typeof useMeetingDetail>;

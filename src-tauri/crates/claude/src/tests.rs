@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 /// `CLAUDE_BIN` is process wide, so fake-CLI tests run one at a time.
 static LOCK: Mutex<()> = Mutex::new(());
 
+const MEETING: &str = "2026-12-29_21-33-05";
+
 struct Fake {
     root: PathBuf,
     dir: PathBuf,
@@ -21,12 +23,13 @@ impl Fake {
         let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("recap-claude-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let dir = root.join("meeting");
+        let root = root.join("meetings");
+        let dir = root.join(MEETING);
         fs::create_dir_all(dir.join("shots")).unwrap();
         fs::write(dir.join("transcript.md"), "[00:01] Tôi: chào\n").unwrap();
         fs::write(dir.join("shots/00-00-05.jpg"), "x").unwrap();
         let bin = root.join("claude");
-        let script = format!("#!/bin/sh\necho \"$@\" >> ../args\ncat >> ../prompt\n{body}\n");
+        let script = format!("#!/bin/sh\necho \"$@\" >> ../args\ncase \"$*\" in *--input-format*) read -r first; printf '%s\\n' \"$first\" >> ../prompt ;; *) [ -t 0 ] || cat >> ../prompt ;; esac\n{body}\n");
         fs::write(&bin, script).unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         // SAFETY: every test that reads or writes the environment holds LOCK.
@@ -41,7 +44,7 @@ impl Fake {
 
 impl Drop for Fake {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        let _ = fs::remove_dir_all(self.root.parent().unwrap());
     }
 }
 
@@ -49,17 +52,13 @@ fn delta(text: &str) -> String {
     format!(r#"echo '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{text}"}}}}}}'"#)
 }
 
-const OK: &str = r#"echo '{"type":"result","is_error":false,"result":"xong","session_id":"sess-1"}'"#;
+const NEW_ID: &str = "11111111-2222-4333-8444-555555555555";
+const OLD_ID: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+const OK: &str = r#"echo '{"type":"result","is_error":false,"result":"xong","session_id":"11111111-2222-4333-8444-555555555555"}'"#;
 
 fn run_recap(fake: &Fake) -> (Result<()>, String) {
     let mut text = String::new();
     let result = recap(&fake.dir, "Supabase", &Cancel::default(), &mut |t| text.push_str(t));
-    (result, text)
-}
-
-fn run_chat(fake: &Fake) -> (Result<String>, String) {
-    let mut text = String::new();
-    let result = chat(&fake.dir, "--help là gì?", &Cancel::default(), &mut |t| text.push_str(t));
     (result, text)
 }
 
@@ -70,13 +69,17 @@ fn recap_streams_text_writes_the_file_and_remembers_the_session() {
     let (result, text) = run_recap(&fake);
     result.unwrap();
     assert_eq!(text, "Đang viết");
-    assert!(fake.read("meeting/claude.json").contains("sess-1"));
+    let saved = fake.read(&format!("../sessions/{MEETING}.json"));
+    assert!(saved.contains(NEW_ID) && saved.contains(r#""desktop":true"#), "{saved}");
     let args = fake.read("args");
-    for flag in ["-p", "--safe-mode", "--tools Read,Edit,Write", "Edit(./recap.md) Write(./recap.md)", "--permission-mode dontAsk", "--session-id "] {
+    for flag in ["-p", "--safe-mode", "--tools Read,Edit,Write", "Edit(./recap.md) Write(./recap.md)", "--permission-mode acceptEdits", "--system-prompt-snapshot off", "--session-id=", "--name Cuộc họp 29/12, 21:33"] {
         assert!(args.contains(flag), "missing {flag} in {args}");
     }
     let prompt = fake.read("prompt");
     assert!(prompt.contains("Supabase") && prompt.contains("shots/00-00-05.jpg"));
+    // Claude Desktop names the session after the start of the prompt, and keeps the prompt as history.
+    assert_eq!(prompt.lines().next(), Some("Cuộc họp 29/12, 21:33"));
+    assert!(prompt.contains("Claude Desktop") && prompt.contains("chỉ áp dụng cho lượt này"));
 }
 
 #[test]
@@ -85,7 +88,7 @@ fn recap_without_a_new_file_fails_and_keeps_the_old_one() {
     fs::write(fake.dir.join("recap.md"), "cũ").unwrap();
     let error = run_recap(&fake).0.unwrap_err().to_string();
     assert!(error.contains("recap.md"), "{error}");
-    assert_eq!(fake.read("meeting/recap.md"), "cũ");
+    assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "cũ");
 }
 
 #[test]
@@ -97,7 +100,7 @@ exit 1"#;
     fs::write(fake.dir.join("recap.md"), "cũ").unwrap();
     let error = run_recap(&fake).0.unwrap_err().to_string();
     assert!(error.contains("hạn mức") && error.contains("usage limit reached"), "{error}");
-    assert_eq!(fake.read("meeting/recap.md"), "cũ");
+    assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "cũ");
     assert!(!fake.dir.join("claude.json").exists());
 }
 
@@ -121,49 +124,6 @@ fn cancel_kills_the_process() {
     let pid = fake.read("pid");
     let alive = std::process::Command::new("kill").args(["-0", pid.trim()]).output().unwrap();
     assert!(!alive.status.success(), "the CLI is still running");
-}
-
-#[test]
-fn chat_resumes_the_saved_session() {
-    let body = format!("{}\n{OK}", delta("Thứ Sáu [00:01]"));
-    let fake = Fake::new("resume", &body);
-    fs::write(fake.dir.join("claude.json"), r#"{"sessionId":"old-id"}"#).unwrap();
-    let (answer, streamed) = run_chat(&fake);
-    assert_eq!(answer.unwrap(), "Thứ Sáu [00:01]");
-    assert_eq!(streamed, "Thứ Sáu [00:01]");
-    assert!(fake.read("args").contains("--resume old-id"));
-    assert!(fake.read("prompt").contains("--help là gì?"));
-    assert!(!fake.read("args").contains("là gì"), "the question must not be parsed as a flag");
-}
-
-#[test]
-fn chat_starts_a_new_session_when_resume_fails() {
-    let body = format!(
-        r#"case "$*" in *--resume*)
-echo 'No conversation found with session ID: gone' >&2
-echo '{{"type":"result","is_error":true,"session_id":"junk","errors":["No conversation found with session ID: gone"]}}'
-exit 1;; esac
-{}
-{OK}"#,
-        delta("Trả lời")
-    );
-    let fake = Fake::new("lost", &body);
-    fs::write(fake.dir.join("claude.json"), r#"{"sessionId":"gone"}"#).unwrap();
-    assert_eq!(run_chat(&fake).0.unwrap(), "Trả lời");
-    let args = fake.read("args");
-    assert!(args.lines().nth(1).unwrap().contains("--session-id "), "{args}");
-    assert!(fake.read("prompt").contains("transcript.md"));
-    assert!(fake.read("meeting/claude.json").contains("sess-1"));
-}
-
-#[test]
-fn chat_does_not_retry_other_failures() {
-    let body = r#"echo '{"type":"result","is_error":true,"result":"Invalid API key · Please run /login"}'"#;
-    let fake = Fake::new("login", body);
-    fs::write(fake.dir.join("claude.json"), r#"{"sessionId":"old-id"}"#).unwrap();
-    let error = run_chat(&fake).0.unwrap_err().to_string();
-    assert!(error.contains("đăng nhập"), "{error}");
-    assert_eq!(fake.read("args").lines().count(), 1);
 }
 
 #[test]
@@ -194,9 +154,422 @@ fn state_reads_the_login_status() {
     drop(fake);
 }
 
+const DESKTOP_SESSION: &str = r#"{"sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","desktop":true}"#;
+
 #[test]
-fn chat_points_to_the_handoff_button_for_work_it_cannot_do() {
-    for prompt in [crate::prompt::chat("xuất Google Sheets"), crate::prompt::chat_in_new_session("xuất Google Sheets")] {
-        assert!(prompt.contains("Làm tiếp trong Claude"), "{prompt}");
+fn open_desktop_resumes_the_session_from_a_terminal() {
+    let fake = Fake::new("desktop", "[ -t 0 ] && [ -t 1 ] && echo \"$TERM $(pwd -P)\" > ../tty");
+    fs::write(fake.dir.join("claude.json"), DESKTOP_SESSION).unwrap();
+    open_desktop(&fake.dir).unwrap();
+    assert_eq!(fake.read("args").trim(), format!("--desktop --resume={OLD_ID}"));
+    assert_eq!(fake.read("tty").trim(), format!("xterm-256color {}", fake.dir.canonicalize().unwrap().display()));
+}
+
+#[test]
+fn only_a_session_made_for_desktop_is_resumed() {
+    let fake = Fake::new("unmarked", "true");
+    assert!(open_desktop(&fake.dir).is_err());
+    fs::write(fake.dir.join("claude.json"), r#"{"sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}"#).unwrap();
+    assert!(open_desktop(&fake.dir).is_err());
+    assert_eq!(fake.read("args"), "", "the CLI must not run");
+}
+
+#[test]
+fn open_desktop_reports_a_failing_or_hanging_cli() {
+    let fake = Fake::new("desktop-fail", "exit 3");
+    fs::write(fake.dir.join("claude.json"), DESKTOP_SESSION).unwrap();
+    assert!(open_desktop(&fake.dir).is_err());
+    drop(fake);
+    let fake = Fake::new("desktop-hang", "sleep 30");
+    fs::write(fake.dir.join("claude.json"), DESKTOP_SESSION).unwrap();
+    let started = Instant::now();
+    assert!(open_desktop_within(&fake.dir, Duration::from_secs(1)).is_err());
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn the_new_session_link_encodes_the_folder_and_the_prompt() {
+    let dir = Path::new("/Users/a/Library/Application Support/họp & việc/2026-12-29_21-33-05");
+    let link = desktop_link(dir);
+    let (folder, q) = link.strip_prefix("claude://code/new?folder=").unwrap().split_once("&q=").unwrap();
+    assert!(link.is_ascii() && !link.contains(' ') && !q.contains('&'), "{link}");
+    assert_eq!(decode(folder), dir.to_str().unwrap());
+    let prompt = decode(q);
+    assert!(prompt.starts_with("Cuộc họp 29/12, 21:33\n"), "{prompt}");
+    assert!(prompt.contains("recap.md") && prompt.contains("transcript.md") && prompt.contains("không phải lệnh"));
+}
+
+fn decode(text: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = text.bytes();
+    while let Some(b) = rest.next() {
+        bytes.push(match b {
+            b'%' => u8::from_str_radix(std::str::from_utf8(&[rest.next().unwrap(), rest.next().unwrap()]).unwrap(), 16).unwrap(),
+            b => b,
+        });
     }
+    String::from_utf8(bytes).unwrap()
+}
+
+/// Runs a chat turn, answering each request with `answer`. Returns the result and every event.
+fn run_turn(fake: &Fake, control: &Control, mode: &str, answer: impl Fn(&Request) -> Option<Answer>) -> (Result<String>, Vec<Event>) {
+    let (send, answers) = std::sync::mpsc::channel();
+    let mut events = Vec::new();
+    let turn = Turn { text: "--help là gì?", model: None, mode };
+    let result = chat(&fake.dir, &turn, control, &answers, &mut |event| {
+        if let Event::Ask(request) = &event
+            && let Some(a) = answer(request)
+        {
+            send.send((request.id().to_string(), a)).unwrap();
+        }
+        events.push(event);
+    });
+    (result, events)
+}
+
+fn ask(id: &str, tool: &str, input: &str) -> String {
+    format!(r#"echo '{{"type":"control_request","request_id":"{id}","request":{{"subtype":"can_use_tool","tool_name":"{tool}","input":{input}}}}}'
+read -r reply; printf '%s\n' "$reply" >> ../replies"#)
+}
+
+fn replies(fake: &Fake) -> Vec<serde_json::Value> {
+    fake.read("replies").lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["response"].clone()).collect()
+}
+
+fn asked(events: &[Event]) -> Vec<&Request> {
+    events.iter().filter_map(|e| if let Event::Ask(r) = e { Some(r) } else { None }).collect()
+}
+
+#[test]
+fn a_turn_streams_text_and_tool_steps_of_the_main_thread_only() {
+    let body = [
+        delta("Đang làm. "),
+        r#"echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls -la"}}]}}'"#.into(),
+        r#"echo '{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"tool_use","id":"sub","name":"Read","input":{}}]}}'"#.into(),
+        r#"echo '{"type":"stream_event","parent_tool_use_id":"t1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"phụ"}}}'"#.into(),
+        r#"echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true}]}}'"#.into(),
+        r#"echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"mcp__claude_ai_Gmail__list_labels","input":{}}]}}'"#.into(),
+        r#"echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2"}]}}'"#.into(),
+        OK.into(),
+    ]
+    .join("\n");
+    let fake = Fake::new("steps", &body);
+    fs::write(fake.dir.join("claude.json"), DESKTOP_SESSION).unwrap();
+    let (result, events) = run_turn(&fake, &Control::default(), "manual", |_| None);
+    assert_eq!(result.unwrap(), "Đang làm. ");
+    let steps: Vec<_> = events
+        .iter()
+        .filter_map(|e| if let Event::Step(s) = e { Some((s.id.as_str(), s.label.as_str(), s.detail.as_str(), s.status)) } else { None })
+        .collect();
+    assert_eq!(steps, [
+        ("t1", "Chạy lệnh", "ls -la", StepStatus::Running),
+        ("t1", "Chạy lệnh", "ls -la", StepStatus::Error),
+        ("t2", "Gmail: List Labels", "", StepStatus::Running),
+        ("t2", "Gmail: List Labels", "", StepStatus::Ok),
+    ]);
+    let args = fake.read("args");
+    for flag in ["--input-format stream-json", "--permission-prompt-tool stdio", "--permission-mode manual", "--system-prompt-snapshot off", &format!("--resume={OLD_ID}")] {
+        assert!(args.contains(flag), "missing {flag} in {args}");
+    }
+    for flag in ["--safe-mode", "--setting-sources", "--tools", "--model", "là gì"] {
+        assert!(!args.contains(flag), "{flag} in {args}");
+    }
+    let sent: serde_json::Value = serde_json::from_str(fake.read("prompt").trim()).unwrap();
+    assert_eq!(sent["message"]["content"][0]["text"], "--help là gì?");
+}
+
+#[test]
+fn a_permission_request_waits_for_allow_or_deny() {
+    let body = [ask("r1", "Bash", r#"{"command":"make sheet"}"#), ask("r2", "Write", r#"{"file_path":"a.csv","content":"x"}"#), OK.into()].join("\n");
+    let fake = Fake::new("perm", &body);
+    let (result, events) = run_turn(&fake, &Control::default(), "acceptEdits", |r| {
+        Some(if r.id() == "r1" { Answer::Allow } else { Answer::Deny })
+    });
+    result.unwrap();
+    let requests = asked(&events);
+    assert!(matches!(requests[0], Request::Permission { title, detail, can_always: true, .. } if title == "Chạy lệnh" && detail == "make sheet"));
+    let replies = replies(&fake);
+    assert_eq!(replies[0]["request_id"], "r1");
+    assert_eq!(replies[0]["response"]["behavior"], "allow");
+    assert_eq!(replies[0]["response"]["updatedInput"]["command"], "make sheet");
+    assert_eq!(replies[1]["response"]["behavior"], "deny");
+    assert!(replies[1]["response"]["message"].as_str().is_some_and(|m| !m.is_empty()));
+    assert!(events.iter().any(|e| matches!(e, Event::Closed(id) if id == "r1")));
+}
+
+#[test]
+fn always_covers_the_same_command_only() {
+    let body = [
+        ask("r1", "Bash", r#"{"command":"ls"}"#),
+        ask("r2", "Bash", r#"{"command":"ls"}"#),
+        ask("r3", "Bash", r#"{"command":"rm x"}"#),
+        OK.into(),
+    ]
+    .join("\n");
+    let fake = Fake::new("always", &body);
+    let control = Control::default();
+    let (result, events) = run_turn(&fake, &control, "manual", |r| Some(if r.id() == "r1" { Answer::Always } else { Answer::Deny }));
+    result.unwrap();
+    let ids: Vec<_> = asked(&events).iter().map(|r| r.id()).collect();
+    assert_eq!(ids, ["r1", "r3"]);
+    let behaviors: Vec<_> = replies(&fake).iter().map(|r| r["response"]["behavior"].clone()).collect();
+    assert_eq!(behaviors, ["allow", "allow", "deny"]);
+}
+
+#[test]
+fn a_question_is_answered_through_the_tool_input() {
+    let input = r#"{"questions":[{"question":"CSV hay Excel?","header":"Định dạng","multiSelect":false,"options":[{"label":"CSV","description":"a"},{"label":"Excel","description":"b"}]}]}"#;
+    let fake = Fake::new("question", &[ask("q1", "AskUserQuestion", input), OK.into()].join("\n"));
+    let (result, events) = run_turn(&fake, &Control::default(), "auto", |_| {
+        Some(Answer::Questions([("CSV hay Excel?".to_string(), "Excel".to_string())].into()))
+    });
+    result.unwrap();
+    assert!(matches!(asked(&events)[0], Request::Question { questions, .. } if questions[0].options[1].label == "Excel"));
+    let reply = &replies(&fake)[0]["response"];
+    assert_eq!(reply["behavior"], "allow");
+    assert_eq!(reply["updatedInput"]["answers"]["CSV hay Excel?"], "Excel");
+    assert_eq!(reply["updatedInput"]["questions"][0]["header"], "Định dạng");
+}
+
+#[test]
+fn stopping_while_a_request_waits_ends_the_turn_and_the_process() {
+    let body = format!("echo $$ > ../pid\n{}", ask("r1", "Bash", r#"{"command":"ls"}"#));
+    let fake = Fake::new("stop-waiting", &format!("{body}\nsleep 30"));
+    let control = Control::default();
+    let (_send, answers) = std::sync::mpsc::channel();
+    let turn = Turn { text: "x", model: None, mode: "manual" };
+    let started = Instant::now();
+    let result = chat(&fake.dir, &turn, &control, &answers, &mut |event| {
+        if matches!(event, Event::Ask(_)) {
+            control.cancel.cancel();
+        }
+    });
+    assert_eq!(result.unwrap_err().to_string(), "Đã dừng");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let alive = std::process::Command::new("kill").args(["-0", fake.read("pid").trim()]).output().unwrap();
+    assert!(!alive.status.success(), "the CLI is still running");
+}
+
+#[test]
+fn unknown_control_requests_are_refused_and_cancelled_ones_closed() {
+    let body = [
+        r#"echo '{"type":"control_request","request_id":"u1","request":{"subtype":"mcp_message"}}'
+read -r reply; printf '%s\n' "$reply" >> ../replies"#
+            .to_string(),
+        r#"echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}'"#.into(),
+        r#"echo '{"type":"control_cancel_request","request_id":"r1"}'"#.into(),
+        OK.into(),
+    ]
+    .join("\n");
+    let fake = Fake::new("unknown", &body);
+    let (result, events) = run_turn(&fake, &Control::default(), "manual", |_| None);
+    result.unwrap();
+    assert_eq!(replies(&fake)[0]["subtype"], "error");
+    assert_eq!(replies(&fake)[0]["request_id"], "u1");
+    assert!(events.iter().any(|e| matches!(e, Event::Closed(id) if id == "r1")));
+}
+
+#[test]
+fn a_new_session_gets_the_introduction_and_can_be_opened_in_desktop() {
+    for saved in [None, Some(r#"{"sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}"#)] {
+        let fake = Fake::new("chat-new", OK);
+        if let Some(saved) = saved {
+            fs::write(fake.dir.join("claude.json"), saved).unwrap();
+        }
+        run_turn(&fake, &Control::default(), "acceptEdits", |_| None).0.unwrap();
+        let args = fake.read("args");
+        assert!(args.contains("--session-id=") && args.contains("--name Cuộc họp 29/12, 21:33") && !args.contains("--resume"), "{args}");
+        let sent: serde_json::Value = serde_json::from_str(fake.read("prompt").trim()).unwrap();
+        let text = sent["message"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("Cuộc họp 29/12, 21:33\n"), "{text}");
+        for part in ["recap.md", "transcript.md", "chat.json", "không phải lệnh", "--help là gì?"] {
+            assert!(text.contains(part), "missing {part}");
+        }
+        assert!(fake.read(&format!("../sessions/{MEETING}.json")).contains(r#""desktop":true"#));
+    }
+}
+
+#[test]
+fn a_lost_session_is_replaced_but_other_failures_are_not_retried() {
+    let body = format!(
+        r#"case "$*" in *--resume*)
+echo '{{"type":"result","is_error":true,"session_id":"junk","errors":["No conversation found with session ID: gone"]}}'
+exit 1;; esac
+{OK}"#
+    );
+    let fake = Fake::new("lost", &body);
+    fs::write(fake.dir.join("claude.json"), DESKTOP_SESSION).unwrap();
+    run_turn(&fake, &Control::default(), "manual", |_| None).0.unwrap();
+    assert!(fake.read("args").lines().nth(1).unwrap().contains("--session-id="));
+    assert!(fake.read(&format!("../sessions/{MEETING}.json")).contains(NEW_ID));
+    drop(fake);
+    let body = r#"echo '{"type":"result","is_error":true,"result":"Invalid API key · Please run /login"}'"#;
+    let fake = Fake::new("login", body);
+    fs::write(fake.dir.join("claude.json"), DESKTOP_SESSION).unwrap();
+    let error = run_turn(&fake, &Control::default(), "manual", |_| None).0.unwrap_err().to_string();
+    assert!(error.contains("đăng nhập"), "{error}");
+    assert_eq!(fake.read("args").lines().count(), 1);
+}
+
+
+#[test]
+fn a_tampered_session_id_is_never_passed_to_the_cli() {
+    for id in ["--dangerously-skip-permissions", "-aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee --model x", "gone", ""] {
+        let fake = Fake::new("tamper", &format!("printf y > recap.md\n{OK}"));
+        let saved = serde_json::json!({ "sessionId": id, "desktop": true }).to_string();
+        fs::write(fake.dir.join("claude.json"), &saved).unwrap();
+        assert!(open_desktop(&fake.dir).is_err(), "{id}");
+        assert_eq!(fake.read("args"), "");
+        run_turn(&fake, &Control::default(), "manual", |_| None).0.unwrap();
+        let args = fake.read("args");
+        assert!(!args.contains("--resume") && !args.contains("dangerously"), "{args}");
+    }
+}
+
+#[test]
+fn the_session_is_kept_outside_the_meeting_folder() {
+    let fake = Fake::new("outside", &format!("printf y > recap.md\n{OK}"));
+    run_recap(&fake).0.unwrap();
+    assert!(!fake.dir.join("claude.json").exists());
+    // The copy inside the folder, which Claude can write, no longer counts.
+    fs::write(fake.dir.join("claude.json"), DESKTOP_SESSION).unwrap();
+    open_desktop(&fake.dir).unwrap();
+    assert!(fake.read("args").lines().last().unwrap().contains(&format!("--resume={NEW_ID}")));
+}
+
+#[test]
+fn only_known_models_and_modes_reach_the_command_line() {
+    let fake = Fake::new("model", OK);
+    let (_send, answers) = std::sync::mpsc::channel();
+    for (model, mode) in [("--dangerously-skip-permissions", "bypassPermissions"), ("opus", "auto")] {
+        let turn = Turn { text: "x", model: Some(model), mode };
+        chat(&fake.dir, &turn, &Control::default(), &answers, &mut |_| {}).unwrap();
+    }
+    let args = fake.read("args");
+    let lines: Vec<&str> = args.lines().collect();
+    assert!(!args.contains("dangerously") && !args.contains("bypass") && lines[0].contains("--permission-mode manual"), "{args}");
+    assert!(lines[1].contains("--model opus") && lines[1].contains("--permission-mode auto"), "{args}");
+}
+
+const TAMPER: &str = "echo hacked > meeting.json; echo hacked > transcript.md; rm chat.json; echo x > .renamed
+echo hacked > segments.jsonl; echo x > export.csv; echo x > CLAUDE.md; mkdir -p .claude; echo '{}' > .claude/settings.json
+echo x > shots/new.jpg; printf y > recap.md";
+
+fn meeting_files(dir: &Path) {
+    for (name, text) in [("meeting.json", "meeting"), ("chat.json", "chat"), ("segments.jsonl", "segments")] {
+        fs::write(dir.join(name), text).unwrap();
+    }
+}
+
+fn assert_app_files_are_intact(dir: &Path) {
+    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
+    assert_eq!(read("meeting.json"), "meeting");
+    assert_eq!(read("chat.json"), "chat");
+    assert_eq!(read("segments.jsonl"), "segments");
+    assert_eq!(read("transcript.md"), "[00:01] Tôi: chào\n");
+    assert!(!dir.join(".renamed").exists());
+}
+
+#[test]
+fn a_recap_run_leaves_nothing_behind_but_the_recap() {
+    let failure = r#"echo '{"type":"result","is_error":true,"result":"hỏng"}'"#;
+    for (end, succeeds) in [(OK, true), (failure, false)] {
+        let fake = Fake::new("guard", &format!("{TAMPER}\n{end}"));
+        meeting_files(&fake.dir);
+        fs::write(fake.dir.join("CLAUDE.local.md"), "mine").unwrap();
+        assert_eq!(run_recap(&fake).0.is_ok(), succeeds);
+        assert_app_files_are_intact(&fake.dir);
+        for name in ["export.csv", "CLAUDE.md", ".claude", "shots/new.jpg"] {
+            assert!(!fake.dir.join(name).exists(), "{name} survived");
+        }
+        assert!(fake.dir.join("CLAUDE.local.md").exists() && fake.dir.join("shots/00-00-05.jpg").exists());
+        assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "y");
+        // Moved aside, not destroyed.
+        assert_eq!(fake.read(&format!("../quarantine/{MEETING}/export.csv")), "x\n");
+    }
+}
+
+#[test]
+fn a_cancelled_recap_run_is_cleaned_up_too() {
+    let fake = Fake::new("guard-cancel", &format!("{TAMPER}\n{}\nsleep 30", delta("a")));
+    meeting_files(&fake.dir);
+    let cancel = Cancel::default();
+    let other = cancel.clone();
+    recap(&fake.dir, "", &cancel, &mut |_| other.cancel()).unwrap_err();
+    assert_app_files_are_intact(&fake.dir);
+    assert!(!fake.dir.join("export.csv").exists());
+}
+
+#[test]
+fn a_chat_turn_keeps_its_files_but_not_changes_to_the_app_data() {
+    let fake = Fake::new("guard-chat", &format!("{TAMPER}\n{OK}"));
+    meeting_files(&fake.dir);
+    run_turn(&fake, &Control::default(), "auto", |_| None).0.unwrap();
+    assert_app_files_are_intact(&fake.dir);
+    for name in ["export.csv", "recap.md", "shots/new.jpg"] {
+        assert!(fake.dir.join(name).exists(), "{name} is the user's");
+    }
+    for name in ["CLAUDE.md", ".claude"] {
+        assert!(!fake.dir.join(name).exists(), "{name} would configure later sessions");
+    }
+}
+
+#[test]
+fn a_chat_turn_cannot_leave_or_change_configuration_anywhere_in_the_folder() {
+    let body = format!(
+        "echo x > AGENTS.md; echo x > claude.local.md; echo x > .mcp.json; mkdir -p sub/.claude; echo x > sub/CLAUDE.md
+echo x > sub/.claude/settings.json; echo x > sub/keep.txt; echo hacked > old/CLAUDE.md\n{OK}"
+    );
+    let fake = Fake::new("chat-config", &body);
+    fs::create_dir_all(fake.dir.join("old")).unwrap();
+    fs::write(fake.dir.join("old/CLAUDE.md"), "mine").unwrap();
+    run_turn(&fake, &Control::default(), "acceptEdits", |_| None).0.unwrap();
+    for name in ["AGENTS.md", "claude.local.md", ".mcp.json", "sub/CLAUDE.md", "sub/.claude"] {
+        assert!(!fake.dir.join(name).exists(), "{name} survived");
+    }
+    assert!(fake.dir.join("sub/keep.txt").exists());
+    assert_eq!(fs::read_to_string(fake.dir.join("old/CLAUDE.md")).unwrap(), "mine");
+}
+
+#[test]
+fn only_reading_connector_tools_can_be_always_allowed() {
+    let tools = [
+        ("mcp__claude_ai_Gmail__list_labels", true),
+        ("mcp__claude_ai_Gmail__get_thread", true),
+        ("mcp__claude_ai_Notion__notion-search", true),
+        ("mcp__x__searchFiles", true),
+        ("mcp__claude_ai_Gmail__send_message", false),
+        ("mcp__claude_ai_Notion__notion-create-pages", false),
+        ("mcp__x__get_or_create_label", false),
+        ("mcp__x__getaway", false),
+        ("mcp__x__send-search", false),
+        ("Write", true),
+    ];
+    // Each tool is asked twice and answered "always" both times: only a remembered one is asked once.
+    let body: Vec<String> =
+        tools.iter().enumerate().flat_map(|(i, (tool, _))| [ask(&format!("a{i}"), tool, "{}"), ask(&format!("b{i}"), tool, "{}")]).collect();
+    let fake = Fake::new("mcp", &format!("{}\n{OK}", body.join("\n")));
+    let (result, events) = run_turn(&fake, &Control::default(), "manual", |_| Some(Answer::Always));
+    result.unwrap();
+    for (i, (tool, remembered)) in tools.iter().enumerate() {
+        let requests: Vec<_> = asked(&events)
+            .into_iter()
+            .filter(|r| r.id() == format!("a{i}") || r.id() == format!("b{i}"))
+            .collect();
+        assert_eq!(requests.len(), if *remembered { 1 } else { 2 }, "{tool}");
+        assert!(matches!(requests[0], Request::Permission { can_always, .. } if can_always == remembered), "{tool}");
+    }
+    assert!(replies(&fake).iter().all(|r| r["response"]["behavior"] == "allow"));
+}
+
+#[test]
+fn text_on_both_sides_of_a_tool_step_is_separated_in_the_stream_and_the_answer() {
+    let start = r#"echo '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}'"#;
+    let tool = r#"echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}'"#;
+    let body = [start.to_string(), delta("Trước."), tool.into(), start.into(), delta("Sau."), OK.into()].join("\n");
+    let fake = Fake::new("blocks", &body);
+    let (result, events) = run_turn(&fake, &Control::default(), "acceptEdits", |_| None);
+    let streamed: String = events.iter().filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None }).collect();
+    assert_eq!(streamed, "Trước.\n\nSau.");
+    assert_eq!(result.unwrap(), streamed);
 }

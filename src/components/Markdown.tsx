@@ -1,11 +1,13 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, useRef, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, type Shot } from "../api";
+import { useCopy } from "../lib/hooks";
 import { resolveShot } from "../lib/recap";
 import { parseTimeHref, remarkMarkChanges, remarkTimestamps } from "../lib/remark";
 import { formatClock } from "../lib/time";
 import { t } from "../strings";
+import { Icon } from "./Icon";
 
 export function TimeButton({ seconds, onJump }: { seconds: number; onJump: (seconds: number) => void }) {
   const clock = formatClock(seconds);
@@ -21,6 +23,43 @@ export function TimeButton({ seconds, onJump }: { seconds: number; onJump: (seco
   );
 }
 
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const code = useRef<HTMLPreElement>(null);
+  const { copied, copy } = useCopy(ignore);
+  return (
+    <div className="relative">
+      <pre ref={code} className="scroll">{children}</pre>
+      <button
+        type="button"
+        aria-label={copied ? t.common.copied : t.chat.copyCode}
+        title={t.chat.copyCode}
+        onClick={() => void copy(code.current?.textContent ?? "")}
+        className="absolute top-1.5 right-1.5 grid size-7 place-items-center rounded-md bg-hover text-ink-2 hover:text-ink"
+      >
+        <Icon name={copied ? "check" : "copy"} size={15} />
+      </button>
+    </div>
+  );
+}
+
+/** The address can be copied, never opened: the text may come from someone else in the meeting. */
+function DeadLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const { copied, copy } = useCopy(ignore);
+  if (!href || !/^https?:/i.test(href)) return <span>{children}</span>;
+  const label = t.chat.copyLink(href);
+  return (
+    <span title={href}>
+      {children}{" "}
+      <button type="button" aria-label={label} title={label} onClick={() => void copy(href)} className="inline-grid size-5 place-items-center rounded align-text-bottom text-ink-2 hover:bg-hover hover:text-ink">
+        <Icon name={copied ? "check" : "copy"} size={13} />
+      </button>
+    </span>
+  );
+}
+
+/** The icon only turns into a tick when the copy worked; the text itself stays selectable. */
+const ignore = () => {};
+
 const NO_SHOTS: Shot[] = [];
 
 /**
@@ -34,7 +73,7 @@ export const Markdown = memo(function Markdown({ text, shots = NO_SHOTS, before 
     () => ({
       a: ({ href, children }) => {
         const seconds = parseTimeHref(href);
-        return seconds === null ? <span title={href}>{children}</span> : <TimeButton seconds={seconds} onJump={onJump} />;
+        return seconds === null ? <DeadLink href={href}>{children}</DeadLink> : <TimeButton seconds={seconds} onJump={onJump} />;
       },
       img: ({ src, alt }) => {
         const shot = resolveShot(typeof src === "string" ? src : undefined, shots);
@@ -52,6 +91,7 @@ export const Markdown = memo(function Markdown({ text, shots = NO_SHOTS, before 
           </button>
         );
       },
+      pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
       table: ({ children }) => <div className="table-wrap scroll"><table>{children}</table></div>,
     }),
     [shots, onJump],
