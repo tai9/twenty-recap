@@ -10,7 +10,6 @@ use std::process::ChildStdin;
 use std::sync::mpsc::Receiver;
 
 /// Long inputs are cut in what the user is shown; commands never are.
-const MAX_SHOWN: usize = 4000;
 
 fn text_of<'a>(input: &'a Value, key: &str) -> &'a str {
     input[key].as_str().unwrap_or_default()
@@ -69,37 +68,53 @@ fn summary(tool: &str, input: &Value) -> String {
 }
 
 /// Everything the user needs to see before allowing a call.
+/// Everything Claude asks to do, uncut: the user approves what is shown here.
 fn request_detail(tool: &str, input: &Value) -> String {
     let readable = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    // Fields without a place of their own below are still listed, such as a command that asks to leave the sandbox.
+    let others = |shown: &[&str]| -> String {
+        let fields = input.as_object().into_iter().flatten().filter(|(k, _)| !shown.contains(&k.as_str()));
+        fields.map(|(k, v)| format!("\n{k}: {}", readable(v))).collect()
+    };
     match tool {
-        "Bash" => text_of(input, "command").to_string(),
-        "Write" => format!("{}\n\n{}", text_of(input, "file_path"), cut(text_of(input, "content"), MAX_SHOWN)),
-        "Edit" => format!(
-            "{}\n\nThay:\n{}\n\nBằng:\n{}",
+        "Bash" => format!("{}{}", text_of(input, "command"), others(&["command", "description"])),
+        "Write" => format!(
+            "{}{}\n\n{}",
             text_of(input, "file_path"),
-            cut(text_of(input, "old_string"), MAX_SHOWN / 2),
-            cut(text_of(input, "new_string"), MAX_SHOWN / 2)
+            others(&["file_path", "content"]),
+            text_of(input, "content")
         ),
-        _ => {
-            let fields: Vec<String> =
-                input.as_object().into_iter().flatten().map(|(k, v)| format!("{k}: {}", readable(v))).collect();
-            cut(&fields.join("\n"), MAX_SHOWN)
-        }
+        "Edit" => format!(
+            "{}{}\n\nThay:\n{}\n\nBằng:\n{}",
+            text_of(input, "file_path"),
+            others(&["file_path", "old_string", "new_string"]),
+            text_of(input, "old_string"),
+            text_of(input, "new_string")
+        ),
+        _ => others(&[]).trim_start().to_string(),
     }
 }
 
-/// What "always allow" remembers.
-fn rule(tool: &str, input: &Value) -> String {
-    match tool {
-        "Bash" => format!("Bash\0{}", text_of(input, "command")),
-        _ => tool.to_string(),
-    }
+/// What "always allow" remembers: only what the user saw. None: it cannot be offered.
+fn rule(tool: &str, input: &Value) -> Option<String> {
+    let key = match tool {
+        "Bash" if input["dangerouslyDisableSandbox"] == true => return None,
+        "Bash" => "command",
+        "Read" | "Write" | "Edit" => "file_path",
+        "NotebookEdit" => "notebook_path",
+        "WebFetch" => "url",
+        "WebSearch" | "ToolSearch" => return Some(tool.to_string()),
+        // The same question to the same connector.
+        _ => return reads_only(tool).then(|| format!("{tool}\0{input}")),
+    };
+    let target = text_of(input, key);
+    (!target.is_empty()).then(|| format!("{tool}\0{target}"))
 }
 
-/// Whether "always allow" may be offered. A connector tool that writes or sends is asked about every time, so only
+/// Whether this is a connector tool that only reads. One that writes or sends is asked about every time, so only
 /// names that start with a reading verb count, possibly after the server's own name (`notion-search`).
-fn can_always(tool: &str) -> bool {
-    let Some((server, name)) = tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")) else { return true };
+fn reads_only(tool: &str) -> bool {
+    let Some((server, name)) = tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")) else { return false };
     let server = server.to_lowercase();
     let name = match name.split_once(['-', '_']) {
         Some((first, rest)) if server.split('_').any(|word| word.eq_ignore_ascii_case(first)) => rest,
@@ -189,7 +204,7 @@ impl Session {
             (Request::Question { id: id.clone(), questions }, None)
         } else {
             // Without a rule, an "always" answer counts for this call only.
-            let rule = can_always(tool).then(|| rule(tool, &input));
+            let rule = rule(tool, &input);
             if rule.as_ref().is_some_and(|r| lock(control).contains(r)) {
                 return allow(stdin, &id, &input);
             }
@@ -286,4 +301,35 @@ pub fn run(
     }
     let done = process.outcome(stream, &mut |t| on_event(Event::Text(t.to_string())));
     if control.cancel.is_cancelled() { Err(RunError::Cancelled) } else { done }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_permission_shows_the_whole_input() {
+        let long = "x".repeat(20_000) + "END";
+        assert!(request_detail("Write", &json!({ "file_path": "/m/a", "content": long })).ends_with("END"));
+        assert!(request_detail("mcp__x__send", &json!({ "body": long })).ends_with("END"));
+        let bash = request_detail("Bash", &json!({ "command": "ls", "dangerouslyDisableSandbox": true }));
+        assert_eq!(bash, "ls\ndangerouslyDisableSandbox: true");
+    }
+
+    #[test]
+    fn always_is_limited_to_what_the_user_saw() {
+        let write = |path: &str| rule("Write", &json!({ "file_path": path, "content": "x" }));
+        assert!(write("/m/a.csv").is_some());
+        assert_eq!(write("/m/a.csv"), write("/m/a.csv"));
+        assert_ne!(write("/m/a.csv"), write("/Users/me/.zshrc"));
+        assert_ne!(write("/m/a.csv"), rule("Edit", &json!({ "file_path": "/m/a.csv" })));
+        assert_ne!(rule("WebFetch", &json!({ "url": "https://a.com" })), rule("WebFetch", &json!({ "url": "https://b.com" })));
+        // Nothing to pin the choice to, an unknown tool, or a command that leaves the sandbox: ask every time.
+        let search = |q: &str| rule("mcp__claude_ai_Gmail__search_threads", &json!({ "query": q }));
+        assert!(search("a").is_some());
+        assert_ne!(search("a"), search("b"));
+        assert_eq!(rule("Write", &json!({})), None);
+        assert_eq!(rule("Task", &json!({ "prompt": "x" })), None);
+        assert_eq!(rule("Bash", &json!({ "command": "ls", "dangerouslyDisableSandbox": true })), None);
+    }
 }
