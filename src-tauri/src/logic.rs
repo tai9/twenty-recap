@@ -1,7 +1,15 @@
 //! Small rules of the shell that are worth testing on their own.
+use crate::applog::report;
 use anyhow::Context;
-use recap_core::model::{ChatMode, ChatModel, MeetingStatus};
+use recap_core::model::{ChatMode, ChatModel, Meeting, MeetingStatus};
+use recap_core::store::Store;
 use std::path::{Path, PathBuf};
+
+/// The videos of meetings that were cut short, which may need repair.
+pub fn cut_short_videos(store: &Store, recovered: &[Meeting]) -> Vec<PathBuf> {
+    let video = |m: &Meeting| Some(store.dir(&m.id).ok()?.join("video.mp4")).filter(|v| v.is_file());
+    recovered.iter().filter_map(video).collect()
+}
 
 /// Loudness of a chunk as 0..1 on a decibel scale (-60 dBFS and below is silence).
 pub fn level(pcm: &[f32]) -> f32 {
@@ -72,7 +80,7 @@ pub fn open_with_fallback(
     link: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     if let Err(e) = resume() {
-        eprintln!("open the session in Claude Desktop: {e:#}");
+        report("open the session in Claude Desktop", e);
         link().context("Không mở được Claude Desktop. Hãy cài Claude Desktop rồi thử lại.")?;
     }
     Ok(())
@@ -81,6 +89,19 @@ pub fn open_with_fallback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_recovered_meetings_with_a_video_are_repaired() {
+        let root = std::env::temp_dir().join(format!("recap-repair-{}", std::process::id()));
+        let store = Store::open(&root).unwrap();
+        let (with, without, untouched) = (store.create().unwrap(), store.create().unwrap(), store.create().unwrap());
+        for meeting in [&with, &untouched] {
+            std::fs::write(store.dir(&meeting.id).unwrap().join("video.mp4"), "x").unwrap();
+        }
+        let videos = cut_short_videos(&store, &[with.clone(), without]);
+        assert_eq!(videos, [store.dir(&with.id).unwrap().join("video.mp4")]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn level_of_silence_and_nothing_is_zero() {

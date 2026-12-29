@@ -1,11 +1,12 @@
 /**
  * Fake backend for `pnpm dev` in a plain browser. Pick a case with ?scenario=
  * In the chat: "excel" asks to run a command and makes a file, "email" asks a question, "sửa" edits the recap.
- * empty | no-permission | no-mic | no-claude | logged-out | failed | low-disk | load-error
+ * empty | no-permission | no-mic | no-claude | logged-out | setup-error | failed | low-disk | load-error
+ * Connecting Claude succeeds by itself after a few seconds; the code "sai" is refused.
  */
 import type {
   Api, AppStatus, ChatAnswer, ChatFile, ChatMessage, ChatOptions, ChatRequest, ChatStep, Events, Meeting, MeetingDetail, Segment,
-  Settings, Shot,
+  Settings, Shot, ClaudeSetup,
 } from "./types";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -189,7 +190,7 @@ export function createMockApi(): Api {
   const status: AppStatus = {
     screen: scenario === "no-permission" ? "undetermined" : "granted",
     mic: scenario === "no-permission" || scenario === "no-mic" ? "undetermined" : "granted",
-    claude: scenario === "no-claude" ? "missing" : scenario === "logged-out" ? "logged_out" : "ready",
+    claude: scenario === "no-claude" || scenario === "setup-error" ? "missing" : scenario === "logged-out" ? "logged_out" : "ready",
     displays: [
       { id: 1, name: "Màn hình MacBook", width: 1512, height: 982, isMain: true },
       { id: 2, name: "DELL U2723QE", width: 2560, height: 1440, isMain: false },
@@ -213,6 +214,38 @@ export function createMockApi(): Api {
     Object.assign(meeting, patch);
     emit("meeting:updated", summary(meeting));
   };
+
+  let setup: ClaudeSetup = { phase: "idle", message: null, canReopen: false };
+  /** A newer run or a cancel makes older timers give up. */
+  let setupRun = 0;
+  const show = (phase: ClaudeSetup["phase"], extra: Partial<ClaudeSetup> = {}) => {
+    setup = { phase, message: null, canReopen: false, ...extra };
+    emit("claude:setup", { ...setup });
+  };
+  const connected = () => {
+    status.claude = "ready";
+    show("done");
+  };
+
+  async function connect() {
+    const run = ++setupRun;
+    const stale = () => run !== setupRun;
+    show("checking");
+    await wait(300);
+    if (status.claude === "missing") {
+      if (stale()) return;
+      show("installing");
+      await wait(2500);
+      if (scenario === "setup-error" && !stale()) return show("error", { message: "Không kết nối được tới Claude. Kiểm tra mạng rồi thử lại." });
+    }
+    if (stale()) return;
+    show("signing_in");
+    await wait(600);
+    if (stale()) return;
+    show("signing_in", { canReopen: true });
+    await wait(9000);
+    if (!stale()) connected();
+  }
 
   async function stream(id: string, kind: "recap" | "chat", text: string): Promise<string> {
     let sent = "";
@@ -439,10 +472,29 @@ export function createMockApi(): Api {
     openFile: async () => {
       throw "Chỉ mở được file trong app thật.";
     },
+    getClaudeSetup: async () => ({ ...setup }),
+    setupClaude: async () => {
+      if (!["checking", "installing", "signing_in"].includes(setup.phase)) void connect();
+    },
+    cancelClaudeSetup: async () => {
+      setupRun += 1;
+      show("idle");
+    },
+    submitClaudeCode: async (code) => {
+      await wait(500);
+      setupRun += 1;
+      if (code.trim() === "sai") show("error", { message: "Mã chưa đúng. Hãy thử lại, rồi chép toàn bộ mã trên trang web." });
+      else connected();
+    },
+    reopenClaudeLogin: async () => {},
+    openDesktopDownload: async () => {
+      window.open("https://claude.com/download", "_blank", "noopener");
+    },
+
     openInClaude: async (id) => {
       await wait(900);
       if (find(id).busy) throw "Claude đang trả lời trong app. Chờ xong rồi mở tiếp.";
-      throw "Không tìm thấy Claude Desktop trên máy này.";
+      throw "Không mở được Claude Desktop. Hãy cài Claude Desktop rồi thử lại.";
     },
 
     getSettings: async () => {

@@ -1,13 +1,21 @@
 //! End to end: two synthetic Vietnamese tracks pushed in small chunks, as the capture does.
 use recap_core::asr::Transcriber;
+#[cfg(unix)]
 use recap_core::model::{Segment, Speaker};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::Command;
+#[cfg(unix)]
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Instant;
 
+#[cfg(unix)]
 const RATE: usize = 16_000;
 
+#[cfg(unix)]
 fn speak(dir: &Path, name: &str, text: &str) -> Vec<f32> {
     let (aiff, raw) = (dir.join(format!("{name}.aiff")), dir.join(format!("{name}.f32")));
     let ok = |c: &mut Command| assert!(c.status().unwrap().success(), "{c:?}");
@@ -16,6 +24,7 @@ fn speak(dir: &Path, name: &str, text: &str) -> Vec<f32> {
     std::fs::read(raw).unwrap().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect()
 }
 
+#[cfg(unix)]
 #[test]
 fn transcribes_two_tracks_live() {
     let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources/models");

@@ -1,3 +1,5 @@
+import { isMac } from "./lib/platform";
+
 /** Every word the user sees. Swap this object to translate the app. */
 export const t = {
   appName: "Twenty Recap",
@@ -55,7 +57,7 @@ export const t = {
     screenTitle: "Cho phép ghi màn hình để bắt đầu",
     screenWhy: "Quyền này cũng dùng để thu tiếng của người khác trong cuộc họp.",
     screenAsk: "Cho phép ghi màn hình",
-    openSettings: "Mở Cài đặt hệ thống",
+    openSettings: isMac ? "Mở Cài đặt hệ thống" : "Mở Cài đặt",
     recheck: "Kiểm tra lại",
     screenSteps: (denied: boolean) => [
       denied ? "Bấm nút bên dưới để mở Cài đặt hệ thống." : "Bấm nút bên dưới, rồi chọn mở Cài đặt hệ thống khi máy hỏi.",
@@ -65,22 +67,39 @@ export const t = {
     micTitle: "Chưa có quyền dùng mic",
     micEffect: "Vẫn ghi được, nhưng thiếu phần bạn nói.",
     micSteps: (denied: boolean) =>
-      denied
-        ? ["Mở Cài đặt hệ thống bằng nút bên dưới.", "Bật công tắc cạnh Twenty Recap."]
-        : ["Bấm nút bên dưới và chọn Cho phép."],
+      !denied
+        ? ["Bấm nút bên dưới và chọn Cho phép."]
+        : isMac
+          ? ["Mở Cài đặt hệ thống bằng nút bên dưới.", "Bật công tắc cạnh Twenty Recap."]
+          : ["Mở Cài đặt bằng nút bên dưới.", "Bật quyền truy cập micrô, kể cả cho các ứng dụng trên máy tính (desktop apps)."],
     micAsk: "Cho phép dùng mic",
   },
 
   claude: {
-    missingTitle: "Máy chưa có Claude Code",
-    loggedOutTitle: "Claude chưa đăng nhập",
-    effect: "Vẫn ghi và có transcript, nhưng chưa có biên bản.",
     installStep: (terminal: string) => `Mở ${terminal}, dán lệnh này để cài:`,
     loginAfterInstall: "Chạy lệnh này rồi đăng nhập theo hướng dẫn:",
     openStep: (terminal: string) => `Mở ${terminal} và chạy lệnh này:`,
     loginStep: "Gõ /login rồi đăng nhập trong trình duyệt.",
     backStep: "Quay lại đây, app sẽ tự nhận ra.",
     copyCommand: "Sao chép lệnh",
+
+    need: "Cần kết nối Claude để viết biên bản.",
+    needNote: "Bạn vẫn ghi được khi chưa kết nối.",
+    connectInstall: "Cài và kết nối Claude",
+    connectLogin: "Đăng nhập Claude",
+    stepsLabel: "Các bước kết nối",
+    steps: ["Cài", "Đăng nhập", "Xong"],
+    stepNow: "đang làm",
+    stepDone: "đã xong",
+    checking: "Đang kiểm tra máy.",
+    installing: "Đang tải và cài Claude. Có thể mất vài phút.",
+    signingIn: "Trình duyệt vừa mở. Đăng nhập rồi bấm Authorize/Cho phép, sau đó quay lại đây.",
+    reopen: "Mở lại trang đăng nhập",
+    codeAsk: "Trang web đưa cho bạn một mã? Dán vào đây",
+    codeLabel: "Mã đăng nhập",
+    codeSend: "Gửi mã",
+    connected: "Đã kết nối Claude",
+    otherWay: "Cách khác",
   },
 
   disk: {
@@ -162,6 +181,7 @@ export const t = {
     handoffOpening: "Đang mở Claude Desktop",
     handoffHint: "Mở chính cuộc chat này trong Claude Desktop",
     handoffBusy: "Chờ Claude trả lời xong rồi mở tiếp",
+    getDesktop: "Tải Claude Desktop",
     resize: "Đổi bề rộng khung chat",
     label: "Tin nhắn cho Claude",
     placeholder: "Hỏi, sửa biên bản, tạo file",

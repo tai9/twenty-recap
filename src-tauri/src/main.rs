@@ -1,44 +1,58 @@
 //! Twenty Recap: the Tauri shell that wires capture, transcription, storage and Claude together.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod applog;
 mod chat;
 mod commands;
 mod files;
 mod jobs;
 mod logic;
+#[cfg(target_os = "macos")]
 mod menu;
+mod os;
 mod quit;
 mod recording;
+mod setup;
 mod state;
 mod watch;
 
+use crate::applog::report;
 use recap_core::store::Store;
 use std::path::Path;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 fn setup(app: &mut tauri::App) -> anyhow::Result<()> {
     let data_dir = app.path().app_data_dir()?;
+    applog::init(&data_dir);
     std::fs::create_dir_all(data_dir.join("meetings"))?;
     let store = Store::open(&data_dir)?;
     // Before the window asks for the list. A broken meeting must not keep the app from opening.
-    if let Err(e) = store.recover() {
-        eprintln!("recover: {e:#}");
-    }
+    let recovered = store.recover().unwrap_or_else(|e| {
+        report("recover", e);
+        Vec::new()
+    });
+    let cut_short = logic::cut_short_videos(&store, &recovered);
     let prune = store.clone();
     std::thread::spawn(move || {
+        for video in cut_short {
+            if let Err(e) = recap_capture::repair_video(&video) {
+                report("repair video", e);
+            }
+        }
         if let Err(e) = prune.prune_videos() {
-            eprintln!("prune videos: {e:#}");
+            report("prune videos", e);
         }
     });
     let source = cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")));
-    let models = logic::models_dir(&app.path().resource_dir()?, source);
+    // The speech library cannot be trusted with a `\\?\` path, which Windows may give here.
+    let models = logic::models_dir(dunce::simplified(&app.path().resource_dir()?), source);
     app.manage(state::App::new(store, data_dir, models));
     watch::spawn(app.handle().clone());
     Ok(())
 }
 
 fn main() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // Must be the first plugin.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -48,13 +62,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| Ok(setup(app)?))
-        .menu(menu::build)
-        .on_menu_event(|app, event| {
-            if event.id() == menu::QUIT {
-                quit::request(app);
-            }
-        })
+        .setup(|app| Ok(setup(app).inspect_err(|e| report("start", e))?))
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
                 && quit::must_wait(window.app_handle())
@@ -83,9 +91,23 @@ fn main() {
             commands::save_attachment,
             commands::open_file,
             commands::open_in_claude,
+            commands::claude_setup_status,
+            commands::setup_claude,
+            commands::cancel_claude_setup,
+            commands::submit_claude_code,
+            commands::reopen_claude_login,
+            commands::open_desktop_download,
             commands::get_settings,
             commands::save_settings,
-        ])
+        ]);
+    // Windows apps have no application menu; its close button and Alt+F4 go through `CloseRequested`.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu::build).on_menu_event(|app, event| {
+        if event.id() == menu::QUIT {
+            quit::request(app);
+        }
+    });
+    let app = builder
         .build(tauri::generate_context!())
         .expect("failed to start Twenty Recap");
 
@@ -95,11 +117,12 @@ fn main() {
             api.prevent_exit();
             quit::request(app);
         }
-        // Quit from the Dock or at logout cannot be refused; finish while the process is still here.
+        // Quit from the Dock, logout or shutdown cannot be refused; finish while the process is still here.
         RunEvent::Exit => {
             if quit::must_wait(app) {
                 quit::finish_work(app);
             }
+            setup::stop(app);
             // Leave no Claude process behind. An unfinished recap can be written again next time.
             state::get(app).stop_claude();
         }

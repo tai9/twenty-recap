@@ -1,8 +1,9 @@
 import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { api, type AppStatus, type ChatOptions, type MeetingDetail } from "../../api";
 import { Bars, Icon } from "../../components/Icon";
-import { ClaudeSteps } from "../../components/Setup";
+import { ConnectClaude, useClaudeSetup } from "../../components/ConnectClaude";
 import { Button, ErrorNote } from "../../components/ui";
+import { connectView } from "../../lib/claude";
 import { errorText } from "../../lib/errors";
 import { t } from "../../strings";
 import { RequestCard } from "./ChatRequests";
@@ -10,6 +11,9 @@ import { AssistantTurn, UserTurn } from "./ChatTurn";
 import { Composer } from "./Composer";
 import { useChatOptions } from "./useChatOptions";
 import type { MeetingState } from "./useMeetingDetail";
+
+/** Part of the backend's message when Claude Desktop cannot be opened. */
+const NO_DESKTOP = "Hãy cài Claude Desktop";
 
 export function ChatPanel({ detail, state, claude, onJump, onError, onResize }: {
   detail: MeetingDetail;
@@ -34,6 +38,8 @@ export function ChatPanel({ detail, state, claude, onJump, onError, onResize }: 
   const live = answering || turn.text !== "" || turn.steps.length > 0;
   const empty = detail.chat.length === 0 && !live;
   const pending = requests[0];
+  const setup = useClaudeSetup();
+  const view = connectView(claude, setup, error);
 
   const toEnd = useCallback(() => {
     if (box.current) box.current.scrollTop = box.current.scrollHeight;
@@ -76,7 +82,15 @@ export function ChatPanel({ detail, state, claude, onJump, onError, onResize }: 
           {opening ? t.chat.handoffOpening : t.chat.handoff}
         </Button>
       </header>
-      {openError && <div className="px-3 pt-1 pb-2"><ErrorNote message={openError} onClose={() => setOpenError(null)} /></div>}
+      {openError && (
+        <div className="px-3 pt-1 pb-2">
+          <ErrorNote message={openError} onClose={() => setOpenError(null)}>
+            {openError.includes(NO_DESKTOP) && (
+              <Button look="strong" onClick={() => void api.openDesktopDownload().catch((e) => onError(errorText(e)))}>{t.chat.getDesktop}</Button>
+            )}
+          </ErrorNote>
+        </div>
+      )}
       <div
         ref={box}
         className="scroll min-h-0 flex-1 px-4 pt-2 pb-4"
@@ -85,11 +99,9 @@ export function ChatPanel({ detail, state, claude, onJump, onError, onResize }: 
           setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
         }}
       >
-        {claude && claude !== "ready" && (
-          <div className="mb-4">
-            <p className="mb-2 font-semibold">{claude === "missing" ? t.claude.missingTitle : t.claude.loggedOutTitle}</p>
-            <ClaudeSteps state={claude} />
-          </div>
+        {/* Without a recap the card is already in the recap tab next to this. */}
+        {view !== "hidden" && (detail.recap || error) && (
+          <div className="mb-4"><ConnectClaude view={view} setup={setup} relogin={claude === "ready"} className="bg-page" /></div>
         )}
         {!settled && <p className="text-ink-2">{detail.status === "recapping" ? t.chat.waitRecap : t.chat.waitTranscript}</p>}
         {settled && empty && claude === "ready" && (

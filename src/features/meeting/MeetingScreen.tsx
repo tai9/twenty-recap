@@ -127,7 +127,7 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
 
         <div id="panel" role="tabpanel" aria-labelledby={`tab-${tab}`} className="min-h-0 flex-1 pt-4">
           <div ref={recapBox} hidden={tab !== "recap"} onScroll={(e) => { if (tab === "recap") recapTop.current = e.currentTarget.scrollTop; }} className="scroll h-full px-6 pb-10">
-            <RecapTab detail={detail} state={state} onJump={jump} onTranscript={() => openTab("transcript")}
+            <RecapTab detail={detail} state={state} claude={claude} onJump={jump} onTranscript={() => openTab("transcript")}
               onRun={() => void attempt(state.runRecap)} onCancel={() => void attempt(() => api.cancelClaude(id))} />
           </div>
           {tab === "transcript" && <div className="scroll h-full px-6 pb-10"><TranscriptTab detail={detail} focusAt={seek?.at ?? null} onJump={jump} /></div>}

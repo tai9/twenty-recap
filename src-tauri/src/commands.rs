@@ -1,22 +1,26 @@
 //! The commands of src/api/index.ts. All run off the main thread; errors are Vietnamese text for the user.
 use crate::logic::{is_processing, open_with_fallback};
 use crate::state::{self, lock};
-use crate::{chat, files, jobs, recording, watch};
+use crate::applog::report;
+use crate::{chat, files, jobs, os, recording, setup, watch};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use recap_capture::{Display, Kind, Permission};
 use recap_claude::ClaudeState;
 use recap_core::model::{ChatStep, Meeting, MeetingDetail, Settings};
 use serde::Serialize;
-use std::path::Path;
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 type Reply<T> = Result<T, String>;
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Reply<T> {
+async fn blocking<T: Send + 'static, F: FnOnce() -> Result<T> + Send + 'static>(f: F) -> Reply<T> {
     match tauri::async_runtime::spawn_blocking(f).await {
-        Ok(result) => result.map_err(|e| format!("{e:#}")),
+        Ok(result) => result.map_err(|e| {
+            let message = format!("{e:#}");
+            report(std::any::type_name::<F>(), &message);
+            message
+        }),
         Err(e) => Err(format!("Lỗi trong ứng dụng: {e}")),
     }
 }
@@ -32,30 +36,6 @@ pub struct AppStatus {
     free_disk_bytes: u64,
 }
 
-#[cfg(unix)]
-fn free_bytes(path: &Path) -> u64 {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return 0 };
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(path.as_ptr(), &mut s) } != 0 {
-        return 0;
-    }
-    s.f_bavail as u64 * s.f_frsize as u64
-}
-
-#[cfg(not(unix))]
-fn free_bytes(_path: &Path) -> u64 {
-    0
-}
-
-fn open(args: &[&std::ffi::OsStr]) -> Result<()> {
-    let status = std::process::Command::new("open").args(args).status().context("Không mở được")?;
-    if !status.success() {
-        bail!("Không mở được.");
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub async fn get_status(app: AppHandle) -> Reply<AppStatus> {
     blocking(move || {
@@ -65,11 +45,11 @@ pub async fn get_status(app: AppHandle) -> Reply<AppStatus> {
             mic: recap_capture::permission(Kind::Mic),
             claude: recap_claude::state(),
             displays: recap_capture::displays().unwrap_or_else(|e| {
-                eprintln!("displays: {e:#}");
+                report("displays", e);
                 Vec::new()
             }),
             active_meeting_id: recording::active_id(&state),
-            free_disk_bytes: free_bytes(&state.data_dir),
+            free_disk_bytes: os::free_bytes(&state.data_dir),
         })
     })
     .await
@@ -82,12 +62,7 @@ pub async fn request_permission(kind: Kind) -> Reply<Permission> {
 
 #[tauri::command]
 pub async fn open_privacy_settings(kind: Kind) -> Reply<()> {
-    let pane = match kind {
-        Kind::Screen => "Privacy_ScreenCapture",
-        Kind::Mic => "Privacy_Microphone",
-    };
-    let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
-    blocking(move || open(&[url.as_ref()])).await
+    blocking(move || os::open_privacy_settings(kind)).await
 }
 
 #[tauri::command]
@@ -165,7 +140,7 @@ pub async fn delete_meeting(app: AppHandle, id: String) -> Reply<()> {
 pub async fn reveal_meeting(app: AppHandle, id: String) -> Reply<()> {
     blocking(move || {
         let dir = state::get(&app).store.dir(&id)?;
-        open(&["-R".as_ref(), dir.as_os_str()])
+        os::reveal(&dir)
     })
     .await
 }
@@ -213,8 +188,8 @@ pub async fn save_attachment(app: AppHandle, id: String, name: String, data: Str
 #[tauri::command]
 pub async fn open_file(app: AppHandle, id: String, path: std::path::PathBuf) -> Reply<()> {
     blocking(move || match files::openable(&state::get(&app).store.dir(&id)?, &path)? {
-        files::Open::Launch(file) => open(&[file.as_os_str()]),
-        files::Open::Reveal(file) => open(&["-R".as_ref(), file.as_os_str()]),
+        files::Open::Launch(file) => os::open(&file),
+        files::Open::Reveal(file) => os::reveal(&file),
     })
     .await
 }
@@ -241,12 +216,51 @@ pub async fn open_in_claude(app: AppHandle, id: String) -> Reply<()> {
         state.claim(&id)?;
         let opened = open_with_fallback(
             || recap_claude::open_desktop(&dir),
-            || open(&[recap_claude::desktop_link(&dir).as_ref()]),
+            || os::open_link_to_desktop(&recap_claude::desktop_link(&dir)),
         );
         state.release(&id);
         opened
     })
     .await
+}
+
+#[tauri::command]
+pub async fn claude_setup_status(app: AppHandle) -> Reply<setup::Status> {
+    Ok(setup::status(&app))
+}
+
+/// Installs Claude Code if needed and signs in. Only ever run on the user's click.
+#[tauri::command]
+pub async fn setup_claude(app: AppHandle, relogin: bool) -> Reply<()> {
+    blocking(move || {
+        setup::start(&app, relogin);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cancel_claude_setup(app: AppHandle) -> Reply<()> {
+    blocking(move || {
+        setup::cancel(&app);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn submit_claude_code(app: AppHandle, code: String) -> Reply<()> {
+    blocking(move || setup::submit_code(&app, &code)).await
+}
+
+#[tauri::command]
+pub async fn reopen_claude_login(app: AppHandle) -> Reply<()> {
+    blocking(move || setup::reopen_login(&app)).await
+}
+
+#[tauri::command]
+pub async fn open_desktop_download() -> Reply<()> {
+    blocking(|| os::open_url("https://claude.com/download")).await
 }
 
 #[tauri::command]

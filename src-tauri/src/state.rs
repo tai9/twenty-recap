@@ -1,4 +1,5 @@
 //! Shared state of the app and the small operations every part of it needs.
+use crate::applog::report;
 use anyhow::{Context, Result, anyhow, bail};
 use recap_claude::Cancel;
 use recap_core::model::{Meeting, MeetingStatus};
@@ -29,6 +30,8 @@ pub struct App {
     pub allowed: Mutex<HashMap<String, Arc<Mutex<HashSet<String>>>>>,
     /// Titles typed while Claude was running: putting the app's files back after the run would lose them.
     renames: Mutex<HashMap<String, String>>,
+    /// Installing and signing in to Claude Code.
+    pub setup: Mutex<crate::setup::Setup>,
     /// The meeting last opened and what its recap.md held.
     pub watched: Mutex<Option<(String, Option<crate::watch::Content>)>>,
     /// Serializes read-modify-write of meeting.json.
@@ -67,6 +70,7 @@ impl App {
             allowed: Mutex::default(),
             renames: Mutex::default(),
             watched: Mutex::default(),
+            setup: Mutex::default(),
             edits: Mutex::default(),
         }
     }
@@ -148,7 +152,7 @@ impl App {
         if let Some(title) = renamed
             && let Err(e) = self.rename(app, id, &title)
         {
-            eprintln!("rename after run: {e:#}");
+            report("rename after run", e);
         }
         stopped
     }
@@ -190,7 +194,7 @@ pub fn get(app: &AppHandle) -> tauri::State<'_, App> {
 
 pub fn emit<T: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: T) {
     if let Err(e) = app.emit(event, payload) {
-        eprintln!("emit {event}: {e}");
+        report("emit", e);
     }
 }
 

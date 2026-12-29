@@ -20,13 +20,16 @@ export function Button({ look = "quiet", className = "", ...props }: ComponentPr
 }
 
 /** Something failed: says what, and offers the way out. */
-export function ErrorNote({ title, message, onRetry, onClose }: { title?: string; message: string; onRetry?: () => void; onClose?: () => void }) {
+export function ErrorNote({ title, message, onRetry, onClose, children }: {
+  title?: string; message: string; onRetry?: () => void; onClose?: () => void; children?: ReactNode;
+}) {
   return (
     <div role="alert" className="flex items-start gap-3 rounded-lg bg-signal-tint p-3">
       <span className="mt-0.5 text-signal-text"><Icon name="warn" /></span>
       <div className="selectable min-w-0 flex-1 break-words">
         {title && <p className="font-semibold">{title}</p>}
         <p>{message}</p>
+        {children && <div className="mt-2">{children}</div>}
       </div>
       {onRetry && <Button look="strong" onClick={onRetry}>{t.common.retry}</Button>}
       {onClose && <Button look="bare" aria-label={t.common.close} onClick={onClose}><Icon name="close" size={16} /></Button>}

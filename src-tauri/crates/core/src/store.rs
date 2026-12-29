@@ -295,13 +295,29 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     write_atomic(path, &serde_json::to_vec_pretty(value)?)
 }
 
+/// Windows cannot replace a file while another program, often a virus scanner, has it open.
+fn retry_busy(mut operation: impl FnMut() -> std::io::Result<()>, is_busy: impl Fn(&std::io::Error) -> bool) -> std::io::Result<()> {
+    for wait in [20, 50, 100, 200, 400] {
+        match operation() {
+            Err(e) if is_busy(&e) => std::thread::sleep(std::time::Duration::from_millis(wait)),
+            done => return done,
+        }
+    }
+    operation()
+}
+
+/// Access denied, or a sharing violation.
+fn is_busy(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32))
+}
+
 /// Writes a temporary file and renames it over `path`, so a crash never leaves half a file.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let written = fs::File::create(&tmp)
         .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| fs::rename(&tmp, path));
+        .and_then(|()| retry_busy(|| fs::rename(&tmp, path), is_busy));
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -327,6 +343,30 @@ mod tests {
     }
     fn seg(speaker: Speaker, start: f64, text: &str) -> Segment {
         Segment { start, end: start + 2.0, speaker, text: text.into() }
+    }
+
+    #[test]
+    fn a_busy_file_is_tried_again_for_a_while() {
+        let mut left = 3;
+        let flaky = || {
+            left -= 1;
+            if left > 0 { Err(std::io::Error::other("busy")) } else { Ok(()) }
+        };
+        retry_busy(flaky, |_| true).unwrap();
+        let mut calls = 0;
+        let stuck = || {
+            calls += 1;
+            Err(std::io::Error::other("busy"))
+        };
+        assert!(retry_busy(stuck, |_| true).is_err());
+        assert!((2..50).contains(&calls), "{calls}");
+        let mut calls = 0;
+        let broken = || {
+            calls += 1;
+            Err(std::io::Error::other("no space"))
+        };
+        assert!(retry_busy(broken, |_| false).is_err());
+        assert_eq!(calls, 1);
     }
 
     #[test]

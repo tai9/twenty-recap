@@ -10,7 +10,7 @@ import { RecordingStage } from "./features/recording/RecordingStage";
 import { useRecording } from "./features/recording/useRecording";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
 import { errorText } from "./lib/errors";
-import { useWindowFocus } from "./lib/hooks";
+import { useApiEvent, useWindowFocus } from "./lib/hooks";
 import { t } from "./strings";
 
 type Route = { name: "home" } | { name: "settings" } | { name: "meeting"; id: string; notice?: string };
@@ -40,6 +40,12 @@ export function App() {
   }, [attach]);
   useEffect(() => void refresh(), [refresh]);
   useWindowFocus(() => void refresh());
+  useApiEvent("claude:setup", ({ phase }) => {
+    if (phase !== "done") return;
+    // Shown as connected at once; the check behind it takes a moment.
+    setStatus((s) => s && { ...s, claude: "ready" });
+    void refresh();
+  });
 
   const home = () => setRoute({ name: "home" });
   const active = recording.meeting;

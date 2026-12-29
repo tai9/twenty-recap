@@ -1,18 +1,24 @@
 import { useRef } from "react";
-import type { MeetingDetail } from "../../api";
+import type { AppStatus, MeetingDetail } from "../../api";
+import { ConnectClaude, useClaudeSetup } from "../../components/ConnectClaude";
 import { Bars } from "../../components/Icon";
 import { Markdown } from "../../components/Markdown";
 import { Button, ErrorNote, Message } from "../../components/ui";
+import { connectView } from "../../lib/claude";
 import { dropTitle } from "../../lib/recap";
 import { CHANGED_CLASS } from "../../lib/remark";
 import { t } from "../../strings";
 import type { MeetingState } from "./useMeetingDetail";
 
-export function RecapTab({ detail, state, onRun, onCancel, onTranscript, onJump }: {
-  detail: MeetingDetail; state: MeetingState; onRun: () => void; onCancel: () => void; onTranscript: () => void; onJump: (s: number) => void;
+export function RecapTab({ detail, state, claude, onRun, onCancel, onTranscript, onJump }: {
+  detail: MeetingDetail; state: MeetingState; claude: AppStatus["claude"] | undefined; onRun: () => void; onCancel: () => void; onTranscript: () => void; onJump: (s: number) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const { status, recap } = detail;
+  const setup = useClaudeSetup();
+  const failed = status === "recap_failed";
+  const wanted = failed || (status === "ready" && !recap);
+  const view = wanted ? connectView(claude, setup, detail.error) : "hidden";
   return (
     <div ref={root} className="mx-auto max-w-[70ch] space-y-5 text-[15px]">
       {(status === "transcribing" || status === "recording") && (
@@ -24,13 +30,16 @@ export function RecapTab({ detail, state, onRun, onCancel, onTranscript, onJump 
           <Button look="bare" className="h-9" onClick={onTranscript}>{t.meeting.viewTranscript}</Button>
         </Working>
       )}
-      {status === "recap_failed" && (
+      {failed && view !== "connected" && (
         <div>
-          <ErrorNote title={t.meeting.failedTitle} message={detail.error ?? t.common.unknownError} onRetry={onRun} />
+          <ErrorNote title={t.meeting.failedTitle} message={detail.error ?? t.common.unknownError} onRetry={view === "hidden" ? onRun : undefined} />
           <p className="mt-3 flex items-center gap-2 text-ink-2">{t.meeting.failedBody}<Button look="bare" onClick={onTranscript}>{t.meeting.viewTranscript}</Button></p>
         </div>
       )}
-      {status === "ready" && !recap && (
+      <ConnectClaude view={view} setup={setup} relogin={claude === "ready"}>
+        <Button look="primary" onClick={onRun}>{t.meeting.writeRecap}</Button>
+      </ConnectClaude>
+      {status === "ready" && !recap && view !== "connected" && (
         <Message title={t.meeting.noRecapTitle}><Button look="primary" onClick={onRun}>{t.meeting.writeRecap}</Button></Message>
       )}
       {state.before && (

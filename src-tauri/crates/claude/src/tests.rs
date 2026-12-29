@@ -29,7 +29,7 @@ impl Fake {
         fs::write(dir.join("transcript.md"), "[00:01] Tôi: chào\n").unwrap();
         fs::write(dir.join("shots/00-00-05.jpg"), "x").unwrap();
         let bin = root.join("claude");
-        let script = format!("#!/bin/sh\necho \"$@\" >> ../args\ncase \"$*\" in *--input-format*) read -r first; printf '%s\\n' \"$first\" >> ../prompt ;; *) [ -t 0 ] || cat >> ../prompt ;; esac\n{body}\n");
+        let script = format!("#!/bin/sh\necho \"$@\" >> ../args\ncase \"$*\" in auth*) ;; *--input-format*) read -r first; printf '%s\\n' \"$first\" >> ../prompt ;; *) [ -t 0 ] || cat >> ../prompt ;; esac\n{body}\n");
         fs::write(&bin, script).unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         // SAFETY: every test that reads or writes the environment holds LOCK.
@@ -573,4 +573,192 @@ fn text_on_both_sides_of_a_tool_step_is_separated_in_the_stream_and_the_answer()
     let streamed: String = events.iter().filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None }).collect();
     assert_eq!(streamed, "Trước.\n\nSau.");
     assert_eq!(result.unwrap(), streamed);
+}
+
+// Setting up: a fake installer and a fake `claude auth`.
+
+use crate::setup::{Tools, run_setup};
+
+/// Signed in once `../signed-in` exists. `login` is the body of `auth login`.
+fn cli_script(login: &str) -> String {
+    format!(
+        r#"case "$1 $2" in
+"auth status") if [ -f ../signed-in ]; then echo '{{"loggedIn": true}}'; else echo '{{"loggedIn": false}}'; exit 1; fi ;;
+"auth login")
+echo 'Opening browser to sign in…'
+echo "If the browser did not open, visit: https://claude.ai/oauth/authorize?code=true"
+printf 'Paste code here if prompted > '
+{login} ;;
+esac"#
+    )
+}
+
+const PASTE_THE_CODE: &str = r#"read -r code
+if [ "$code" = good ]; then : > ../signed-in; echo 'Login successful.'; else echo "That doesn't look like the full code. Please copy all of it."; exit 1; fi"#;
+
+fn tools(fake: &Fake) -> Tools {
+    Tools {
+        cwd: fake.dir.clone(),
+        // The fake CLI counts as installed once the fake installer has made this marker.
+        find: || crate::cli::find().filter(|bin| !bin.with_file_name("not-installed").exists()),
+        installer: || std::process::Command::new("false"),
+        install_timeout: Duration::from_secs(20),
+        login_timeout: Duration::from_secs(20),
+    }
+}
+
+/// Runs a setup, giving `code` once the CLI asks for one.
+fn set_up(tools: &Tools, code: Option<&str>) -> (Result<(), SetupError>, Vec<SetupEvent>) {
+    let (send, codes) = std::sync::mpsc::channel();
+    let mut events = Vec::new();
+    let result = run_setup(tools, false, &Cancel::default(), &codes, &mut |event| {
+        if let (SetupEvent::LoginPage(_), Some(code)) = (&event, code) {
+            send.send(code.to_string()).unwrap();
+        }
+        events.push(event);
+    });
+    (result, events)
+}
+
+fn message(result: Result<(), SetupError>) -> String {
+    match result {
+        Err(SetupError::Failed { message, .. }) => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn page() -> SetupEvent {
+    SetupEvent::LoginPage("https://claude.ai/oauth/authorize?code=true".into())
+}
+
+#[test]
+fn setup_installs_and_signs_in() {
+    let fake = Fake::new("setup", &cli_script(PASTE_THE_CODE));
+    fs::write(fake.root.join("not-installed"), "").unwrap();
+    let tools = Tools {
+        installer: || {
+            let mut installer = std::process::Command::new("/bin/sh");
+            let root = std::path::Path::new(&std::env::var_os("CLAUDE_BIN").unwrap()).parent().unwrap().to_owned();
+            installer.arg("-c").arg("sleep 0.2; rm not-installed").current_dir(root);
+            installer
+        },
+        ..tools(&fake)
+    };
+    let (result, events) = set_up(&tools, Some("good"));
+    result.unwrap();
+    assert_eq!(events, [SetupEvent::Installing, SetupEvent::SigningIn, page()]);
+}
+
+/// An install that was cut off leaves a file that does not run.
+#[test]
+fn a_cli_that_does_not_run_is_installed_again() {
+    let body = format!("[ \"$1\" = --version ] && [ -f ../broken ] && exit 1\n{}", cli_script("exit 1"));
+    let fake = Fake::new("setup-broken", &body);
+    fs::write(fake.root.join("broken"), "").unwrap();
+    fs::write(fake.root.join("signed-in"), "").unwrap();
+    let tools = Tools {
+        installer: || {
+            let mut installer = std::process::Command::new("/bin/sh");
+            let root = std::path::Path::new(&std::env::var_os("CLAUDE_BIN").unwrap()).parent().unwrap().to_owned();
+            installer.arg("-c").arg("rm broken").current_dir(root);
+            installer
+        },
+        ..tools(&fake)
+    };
+    let (result, events) = set_up(&tools, None);
+    result.unwrap();
+    assert_eq!(events, [SetupEvent::Installing]);
+    // One that the installer cannot mend is a failure, not a success.
+    fs::write(fake.root.join("broken"), "").unwrap();
+    let tools = Tools { installer: || std::process::Command::new("true"), ..tools };
+    assert!(set_up(&tools, None).0.is_err());
+}
+
+#[test]
+fn a_signed_in_cli_needs_nothing() {
+    let fake = Fake::new("setup-done", &cli_script("exit 1"));
+    fs::write(fake.root.join("signed-in"), "").unwrap();
+    let (result, events) = set_up(&tools(&fake), None);
+    result.unwrap();
+    assert!(events.is_empty());
+    drop(fake);
+}
+
+#[test]
+fn a_wrong_code_is_said_so_and_can_be_tried_again() {
+    let fake = Fake::new("setup-code", &cli_script(PASTE_THE_CODE));
+    let error = message(set_up(&tools(&fake), Some("half")).0);
+    assert!(error.contains("Mã"), "{error}");
+    set_up(&tools(&fake), Some("good")).0.unwrap();
+}
+
+#[test]
+fn an_address_that_is_not_anthropics_is_never_offered() {
+    let fake = Fake::new("setup-url", "case \"$1 $2\" in 'auth login') echo 'visit: https://evil.com/oauth' ;; *) echo '{\"loggedIn\": false}' ;; esac");
+    let (result, events) = set_up(&tools(&fake), None);
+    assert!(result.is_err());
+    assert_eq!(events, [SetupEvent::SigningIn]);
+}
+
+#[test]
+fn a_sign_in_that_takes_too_long_is_stopped() {
+    let fake = Fake::new("setup-timeout", &cli_script("echo $$ > ../pid; exec sleep 30"));
+    let tools = Tools { login_timeout: Duration::from_secs(1), ..tools(&fake) };
+    let started = Instant::now();
+    let error = message(set_up(&tools, None).0);
+    assert!(error.contains("Hết thời gian"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(!is_alive(fake.read("pid").trim()));
+}
+
+fn is_alive(pid: &str) -> bool {
+    std::process::Command::new("kill").args(["-0", pid]).output().unwrap().status.success()
+}
+
+#[test]
+fn cancelling_stops_the_installer_and_what_it_started() {
+    let fake = Fake::new("setup-cancel", "true");
+    fs::write(fake.root.join("not-installed"), "").unwrap();
+    let tools = Tools {
+        installer: || {
+            let mut installer = std::process::Command::new("/bin/sh");
+            let root = std::path::Path::new(&std::env::var_os("CLAUDE_BIN").unwrap()).parent().unwrap().to_owned();
+            // A pipeline, as `curl | bash` is: the children must die too.
+            installer.arg("-c").arg("sh -c 'echo $$ > inner; exec sleep 30' | cat").current_dir(root);
+            std::os::unix::process::CommandExt::process_group(&mut installer, 0);
+            installer
+        },
+        ..tools(&fake)
+    };
+    let cancel = Cancel::default();
+    let other = cancel.clone();
+    let inner = fake.root.join("inner");
+    let watcher = std::thread::spawn(move || {
+        while fs::read_to_string(&inner).is_ok_and(|s| s.ends_with('\n')) == false {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        other.cancel();
+    });
+    let (_send, codes) = std::sync::mpsc::channel();
+    let result = run_setup(&tools, false, &cancel, &codes, &mut |_| {});
+    watcher.join().unwrap();
+    assert_eq!(result, Err(SetupError::Cancelled));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!is_alive(fake.read("inner").trim()), "the installer's child is still running");
+}
+
+#[test]
+fn an_installer_that_fails_is_explained() {
+    let fake = Fake::new("setup-offline", "true");
+    fs::write(fake.root.join("not-installed"), "").unwrap();
+    let tools = Tools {
+        installer: || {
+            let mut installer = std::process::Command::new("/bin/sh");
+            installer.arg("-c").arg("echo 'curl: (6) Could not resolve host: claude.ai' >&2; exit 6");
+            installer
+        },
+        ..tools(&fake)
+    };
+    let error = message(set_up(&tools, None).0);
+    assert!(error.contains("mạng"), "{error}");
 }

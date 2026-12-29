@@ -1,4 +1,5 @@
 //! Never quit with an open video: close the recording and finish the transcript first.
+use crate::applog::report;
 use crate::recording;
 use crate::state::{self, Slot, lock};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +18,7 @@ pub fn must_wait(app: &AppHandle) -> bool {
 pub fn finish_work(app: &AppHandle) {
     let state = state::get(app);
     if let Err(e) = recording::close(app, None, false) {
-        eprintln!("quit: {e:#}");
+        report("quit", e);
     }
     let mut running = lock(&state.transcribing);
     while *running > 0 {

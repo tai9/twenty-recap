@@ -13,7 +13,7 @@ const CONFIG: [&str; 5] = [".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md
 fn is_app_data(path: &Path) -> bool {
     let Some(name) = path.to_str() else { return false };
     matches!(name, "meeting.json" | "transcript.md" | "chat.json" | ".renamed" | "claude.json")
-        || (name.starts_with("segments") && name.ends_with(".jsonl") && !name.contains('/'))
+        || (name.starts_with("segments") && name.ends_with(".jsonl") && path.components().count() == 1)
 }
 
 fn is_config(path: &Path) -> bool {
@@ -31,6 +31,19 @@ pub struct Guard {
     known: HashSet<PathBuf>,
     /// Whether any new file is unwanted, or only configuration and app data.
     strict: bool,
+    /// Files nothing can write, move or delete while this lives. Windows has no instant copy, so this saves
+    /// copying the video.
+    #[cfg(windows)]
+    #[allow(dead_code)] // Held for what closing them ends.
+    held: Vec<fs::File>,
+}
+
+/// Opens a file so that others may only read it. None when another app is already writing it.
+#[cfg(windows)]
+fn hold(file: &Path) -> Option<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(file).ok()
 }
 
 /// Kept outside the meeting folder. Copying is instant and takes no space on APFS.
@@ -66,6 +79,8 @@ impl Guard {
         let mut kept = HashMap::new();
         let mut known = HashSet::new();
         let mut copies = None;
+        #[cfg(windows)]
+        let mut held = Vec::new();
         if strict {
             let data = dir.parent().and_then(Path::parent).context("Thư mục cuộc họp không hợp lệ")?;
             let copy_dir = data.join("guard").join(dir.file_name().context("Thư mục cuộc họp không hợp lệ")?);
@@ -77,21 +92,38 @@ impl Guard {
             if is_file && (is_app_data(path) || is_config(path)) {
                 kept.insert(path.to_path_buf(), fs::read(dir.join(path)).context("Không đọc được thư mục cuộc họp")?);
             } else if let Some(copies) = copies.as_mut().filter(|_| is_file && path != Path::new("recap.md")) {
+                #[cfg(windows)]
+                if let Some(file) = hold(&dir.join(path)) {
+                    held.push(file);
+                    known.insert(path.to_path_buf());
+                    return Ok(true);
+                }
                 let copy = copies.dir.join(path);
                 fs::create_dir_all(copy.parent().context("Thư mục cuộc họp không hợp lệ")?)?;
                 let before = stamp(&dir.join(path)).context("Không đọc được thư mục cuộc họp")?;
-                fs::copy(dir.join(path), copy).context("Không giữ được bản sao của cuộc họp")?;
+                fs::copy(dir.join(path), copy)
+                    .with_context(|| format!("Không giữ được bản sao của {}", path.display()))?;
                 copies.files.insert(path.to_path_buf(), before);
             }
             known.insert(path.to_path_buf());
             Ok(true)
         })?;
-        Ok(Guard { dir: dir.to_path_buf(), kept, copies, known, strict })
+        Ok(Guard {
+            dir: dir.to_path_buf(),
+            kept,
+            copies,
+            known,
+            strict,
+            #[cfg(windows)]
+            held,
+        })
     }
 
-    pub fn restore(self) -> Result<()> {
+    /// Puts back all it can, even when some file cannot be moved, and then says so.
+    pub fn restore(mut self) -> Result<()> {
+        let mut failures = Vec::new();
         let mut unwanted = Vec::new();
-        walk(&self.dir, Path::new(""), &mut |path, is_file| {
+        let walked = walk(&self.dir, Path::new(""), &mut |path, is_file| {
             let new = !self.known.contains(path)
                 && if self.strict {
                     path != Path::new("recap.md")
@@ -103,39 +135,62 @@ impl Guard {
             }
             // A new folder goes as a whole.
             Ok(!new)
-        })?;
-        for path in unwanted {
-            set_aside(&self.dir, &path)?;
-        }
+        });
+        failures.extend(walked.err());
+        failures.extend(unwanted.iter().filter_map(|path| set_aside(&self.dir, path).err()));
         for (path, before) in self.copies.iter().flat_map(|c| &c.files) {
-            let file = self.dir.join(path);
-            if stamp(&file).as_ref() == Some(before) {
-                continue;
-            }
-            if fs::symlink_metadata(&file).is_ok() {
-                set_aside(&self.dir, path)?;
-            }
-            if let (Some(parent), Some(copies)) = (file.parent(), &self.copies) {
-                fs::create_dir_all(parent)?;
-                fs::copy(copies.dir.join(path), &file).context("Không khôi phục được dữ liệu cuộc họp")?;
-            }
+            failures.extend(self.put_back(path, before).err());
         }
         for (path, old) in &self.kept {
-            let file = self.dir.join(path);
-            let plain = fs::symlink_metadata(&file).is_ok_and(|m| m.is_file());
-            if plain && fs::read(&file).is_ok_and(|now| now == *old) {
-                continue;
-            }
-            // Never write through a link put in its place.
-            if !plain && fs::symlink_metadata(&file).is_ok() {
-                set_aside(&self.dir, path)?;
-            }
-            if let Some(parent) = file.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&file, old).context("Không khôi phục được dữ liệu cuộc họp")?;
+            failures.extend(self.rewrite(path, old).err());
+        }
+        let Some(failure) = failures.into_iter().next() else { return Ok(()) };
+        if let Some(copies) = self.copies.take() {
+            keep(copies);
+        }
+        Err(failure.context("Chưa khôi phục được hết thư mục cuộc họp, có thể một file đang mở trong ứng dụng khác"))
+    }
+
+    fn put_back(&self, path: &Path, before: &(u64, SystemTime)) -> Result<()> {
+        let file = self.dir.join(path);
+        if stamp(&file).as_ref() == Some(before) {
+            return Ok(());
+        }
+        if fs::symlink_metadata(&file).is_ok() {
+            set_aside(&self.dir, path)?;
+        }
+        if let (Some(parent), Some(copies)) = (file.parent(), &self.copies) {
+            fs::create_dir_all(parent)?;
+            fs::copy(copies.dir.join(path), &file)
+                .with_context(|| format!("Không khôi phục được {}", path.display()))?;
         }
         Ok(())
+    }
+
+    fn rewrite(&self, path: &Path, old: &[u8]) -> Result<()> {
+        let file = self.dir.join(path);
+        let plain = fs::symlink_metadata(&file).is_ok_and(|m| m.is_file());
+        if plain && fs::read(&file).is_ok_and(|now| now == old) {
+            return Ok(());
+        }
+        // Never write through a link put in its place.
+        if !plain && fs::symlink_metadata(&file).is_ok() {
+            set_aside(&self.dir, path)?;
+        }
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&file, old).with_context(|| format!("Không khôi phục được {}", path.display()))
+    }
+}
+
+/// Moves the copies where no later run removes them.
+fn keep(copies: Copies) {
+    let mut name = copies.dir.file_name().unwrap_or_default().to_os_string();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    name.push(format!("-kept-{}", now.as_secs()));
+    if fs::rename(&copies.dir, copies.dir.with_file_name(name)).is_err() {
+        std::mem::forget(copies);
     }
 }
 
@@ -165,7 +220,7 @@ fn set_aside(dir: &Path, path: &Path) -> Result<()> {
     if let Some(parent) = free.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::rename(dir.join(path), free).context("Không dọn được file lạ trong thư mục cuộc họp")
+    fs::rename(dir.join(path), free).with_context(|| format!("Không chuyển được {} ra khỏi thư mục cuộc họp", path.display()))
 }
 
 #[cfg(test)]
@@ -181,15 +236,39 @@ mod tests {
             fs::write(dir.join(name), "old").unwrap();
         }
         let guard = Guard::recap(&dir).unwrap();
-        fs::write(dir.join("viec.csv"), "tampered").unwrap();
+        // Refused outright on Windows, put back elsewhere.
+        let _ = fs::write(dir.join("viec.csv"), "tampered");
         fs::write(dir.join("recap.md"), "new").unwrap();
-        fs::remove_dir_all(dir.join("shots")).unwrap();
+        let _ = fs::remove_dir_all(dir.join("shots"));
         guard.restore().unwrap();
         for name in ["video.mp4", "viec.csv", "shots/00-00-01.jpg"] {
             assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), "old", "{name}");
         }
         assert_eq!(fs::read_to_string(dir.join("recap.md")).unwrap(), "new");
         assert!(!data.join("guard/2026-01-01_10-00-00").exists());
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    /// On Windows a file open in another app cannot be moved; that must not leave the rest tampered with.
+    #[test]
+    fn a_file_that_cannot_be_moved_does_not_stop_the_rest_from_being_restored() {
+        let data = std::env::temp_dir().join(format!("recap-guard-stuck-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        let dir = data.join("meetings/2026-01-01_10-00-00");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("transcript.md"), "old").unwrap();
+        fs::write(dir.join("notes.csv"), "old").unwrap();
+        // Nothing can be set aside: the quarantine folder cannot be made.
+        fs::write(data.join("quarantine"), "").unwrap();
+        let guard = Guard::recap(&dir).unwrap();
+        fs::write(dir.join("extra.csv"), "new").unwrap();
+        fs::remove_file(dir.join("notes.csv")).and_then(|()| fs::create_dir(dir.join("notes.csv"))).unwrap();
+        fs::write(dir.join("transcript.md"), "tampered").unwrap();
+        assert!(guard.restore().is_err());
+        assert_eq!(fs::read_to_string(dir.join("transcript.md")).unwrap(), "old");
+        // The only good copy of what could not be put back is kept.
+        let kept: Vec<_> = fs::read_dir(data.join("guard")).unwrap().flatten().map(|e| e.path().join("notes.csv")).collect();
+        assert!(kept.iter().any(|f| fs::read_to_string(f).is_ok_and(|t| t == "old")), "{kept:?}");
         fs::remove_dir_all(data).unwrap();
     }
 }
