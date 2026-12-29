@@ -1,4 +1,5 @@
 //! The in-app chat: one full Claude Code turn at a time per meeting, with its steps and requests kept for the UI.
+use crate::applog::report;
 use crate::files;
 use crate::logic::{chat_outcome, is_processing, model_alias, permission_mode};
 use crate::state::{self, App, emit, lock};
@@ -124,6 +125,9 @@ fn run(app: &AppHandle, id: &str, dir: &Path, turn: &Turn, control: &Control, an
     let files = files::changed(&before, dir);
     let answered = !text.trim().is_empty() || !steps.is_empty() || !files.is_empty();
     let failure = result.err().map(|e| format!("{e:#}"));
+    if let Some(e) = failure.as_ref().filter(|_| !state.stopped(id)) {
+        report!("chat failed: {e}");
+    }
     // Saved before the run is released, so the next question cannot slip in ahead of this answer.
     let (keep, mut error) = chat_outcome(failure, state.stopped(id), answered);
     if keep {
@@ -138,7 +142,7 @@ fn run(app: &AppHandle, id: &str, dir: &Path, turn: &Turn, control: &Control, an
     emit(app, "claude:done", json!({ "meetingId": id, "kind": "chat", "error": error }));
     // Claude may have edited the recap, including its title, even when the turn failed halfway.
     if let Err(e) = state.refresh(app, id, rewritten) {
-        eprintln!("after chat: {e:#}");
+        report!("after chat: {e:#}");
     }
 }
 

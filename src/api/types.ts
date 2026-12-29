@@ -143,6 +143,15 @@ export interface AppStatus {
   freeDiskBytes: number;
 }
 
+/** The one-button setup of Claude Code. */
+export interface ClaudeSetup {
+  phase: "idle" | "checking" | "installing" | "signing_in" | "done" | "error";
+  /** Why it failed, in the user's words. */
+  message: string | null;
+  /** The sign-in page can be opened again. */
+  canReopen: boolean;
+}
+
 export interface Settings {
   /** Names, projects and terms, one per line or comma separated. Used by the recognizer and by Claude. */
   glossary: string;
@@ -164,6 +173,7 @@ export interface Events {
   /** Text streamed by Claude. For "recap" this is progress talk, not the recap itself. */
   "claude:delta": { meetingId: string; kind: "recap" | "chat"; text: string };
   "claude:done": { meetingId: string; kind: "recap" | "chat"; error: string | null };
+  "claude:setup": ClaudeSetup;
   "chat:step": { meetingId: string; step: ChatStep };
   "chat:request": { meetingId: string; request: ChatRequest };
   /** Answered, cancelled, or the turn ended. */
@@ -204,6 +214,17 @@ export interface Api {
   openFile(id: string, path: string): Promise<void>;
   /** Opens the same conversation in Claude Desktop. Refused while a turn runs here. */
   openInClaude(id: string): Promise<void>;
+
+  /** Where a setup is, so that a reloaded window shows it. */
+  getClaudeSetup(): Promise<ClaudeSetup>;
+  /** Installs Claude Code if it is missing and signs in through the browser; progress comes as `claude:setup`.
+   * `relogin`: sign in even when the CLI says it already is. Never signs out. */
+  setupClaude(relogin: boolean): Promise<void>;
+  cancelClaudeSetup(): Promise<void>;
+  /** The code the sign-in page shows. */
+  submitClaudeCode(code: string): Promise<void>;
+  reopenClaudeLogin(): Promise<void>;
+  openDesktopDownload(): Promise<void>;
 
   getSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;

@@ -1,4 +1,5 @@
 //! Small rules of the shell that are worth testing on their own.
+use crate::applog::report;
 use anyhow::Context;
 use recap_core::model::{ChatMode, ChatModel, MeetingStatus};
 use std::path::{Path, PathBuf};
@@ -72,7 +73,7 @@ pub fn open_with_fallback(
     link: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     if let Err(e) = resume() {
-        eprintln!("open the session in Claude Desktop: {e:#}");
+        report!("open the session in Claude Desktop: {e:#}");
         link().context("Không mở được Claude Desktop. Hãy cài Claude Desktop rồi thử lại.")?;
     }
     Ok(())

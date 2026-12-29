@@ -69,10 +69,32 @@ const LAUNCHABLE: [&str; 22] = [
     "png", "jpg", "jpeg", "gif", "webp", "mp4", "ics",
 ];
 
+/// Whether a Windows path names an alternate data stream, such as `a.xlsx:evil`.
+fn has_stream(path: &str) -> bool {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    // The one colon that is not a stream follows the drive letter.
+    let drive = path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && path[1..].starts_with(":");
+    path[if drive { 2 } else { 0 }..].contains(':')
+}
+
+/// A file name Windows accepts as it is, and that stays one plain file.
+fn windows_name(name: &str) -> String {
+    let safe: String = name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    let safe = safe.trim_end_matches(['.', ' ']);
+    let stem = safe.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let numbered = stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit());
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered { format!("_{safe}") } else { safe.to_string() }
+}
+
 /// Refuses whatever is not a file inside the meeting folder once links and `..` are resolved.
 pub fn openable(dir: &Path, path: &Path) -> Result<Open> {
-    let dir = dir.canonicalize().context("Không tìm thấy thư mục cuộc họp")?;
-    let file = path.canonicalize().context("Không tìm thấy tệp")?;
+    // Canonical paths carry the case on disk, so comparing them is exact. `dunce` drops the `\\?\` that Windows
+    // adds, which Explorer and many apps do not understand.
+    if cfg!(windows) && has_stream(&path.to_string_lossy()) {
+        bail!("Chỉ mở được tệp trong thư mục của buổi họp này.");
+    }
+    let dir = dunce::canonicalize(dir).context("Không tìm thấy thư mục cuộc họp")?;
+    let file = dunce::canonicalize(path).context("Không tìm thấy tệp")?;
     if !file.starts_with(&dir) || !file.is_file() {
         bail!("Chỉ mở được tệp trong thư mục của buổi họp này.");
     }
@@ -93,7 +115,8 @@ fn free_name(dir: &Path, name: &str) -> Result<PathBuf> {
     fs::create_dir_all(&folder).context("Không tạo được thư mục đính kèm")?;
     let name: String = name.rsplit(['/', '\\']).find(|p| !p.trim().is_empty()).unwrap_or_default().chars().filter(|c| !c.is_control()).collect();
     let name = name.trim().trim_start_matches('.');
-    let name = if name.is_empty() { "tep" } else { name };
+    let name = if cfg!(windows) { windows_name(name) } else { name.to_string() };
+    let name = if name.is_empty() { "tep" } else { name.as_str() };
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) => (stem, format!(".{extension}")),
         None => (name, String::new()),
@@ -128,6 +151,49 @@ pub fn stage(dir: &Path, source: &Path) -> Result<PathBuf> {
     let path = free_name(dir, &name.to_string_lossy())?;
     fs::copy(&real, &path).context("Không chép được tệp đính kèm")?;
     Ok(path)
+}
+
+/// Rules that hold on every system.
+#[cfg(test)]
+mod path_rules {
+    use super::*;
+
+    #[test]
+    fn a_stream_is_told_apart_from_a_drive() {
+        for plain in [r"C:\m\a.xlsx", r"\\?\C:\m\a.xlsx", r"\\server\share\a.csv", "a.csv", r"c:a.csv"] {
+            assert!(!has_stream(plain), "{plain}");
+        }
+        for stream in [r"C:\m\a.xlsx:evil", r"C:\m\a.txt:evil.exe", r"\\?\C:\m\a.md::$DATA", r"C:\m\dir:x\a.md", "a.csv:x"] {
+            assert!(has_stream(stream), "{stream}");
+        }
+    }
+
+    #[test]
+    fn attachment_names_are_made_safe_for_windows() {
+        assert_eq!(windows_name("kế hoạch.pdf"), "kế hoạch.pdf");
+        assert_eq!(windows_name(r#"a:b<c>d"e|f?g*.png"#), "a_b_c_d_e_f_g_.png");
+        assert_eq!(windows_name("report.pdf. . "), "report.pdf");
+        for device in ["CON", "nul.txt", "Com1.csv", "LPT9"] {
+            assert_eq!(windows_name(device), format!("_{device}"));
+        }
+        assert_eq!(windows_name("console.txt"), "console.txt");
+    }
+
+    #[test]
+    fn nothing_windows_would_run_is_launched() {
+        let root = std::env::temp_dir().join(format!("recap-files-win-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        for name in [
+            "a.exe", "a.com", "a.bat", "a.cmd", "a.ps1", "a.vbs", "a.js", "a.jse", "a.wsf", "a.hta", "a.msi", "a.msix",
+            "a.scr", "a.lnk", "a.url", "a.reg", "a.cpl", "a.jar", "a.pif", "a.chm", "a.xlsm", "a.docm", "a.pdf.exe",
+        ] {
+            fs::write(root.join(name), "x").unwrap();
+            assert!(matches!(openable(&root, &root.join(name)).unwrap(), Open::Reveal(_)), "{name}");
+        }
+        fs::write(root.join("A.PDF"), "x").unwrap();
+        assert!(matches!(openable(&root, &root.join("A.PDF")).unwrap(), Open::Launch(_)));
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(all(test, unix))]

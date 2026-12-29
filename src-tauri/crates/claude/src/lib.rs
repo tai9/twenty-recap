@@ -4,7 +4,11 @@ mod cli;
 mod guard;
 mod prompt;
 mod protocol;
+mod setup;
+#[cfg(windows)]
+mod windows;
 
+pub use setup::{SetupError, SetupEvent};
 pub use chat::{Answer, Choice, Control, Event, Question, Request, Step, StepStatus, Turn};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -36,6 +40,18 @@ pub fn state() -> ClaudeState {
     if status["loggedIn"].as_bool() == Some(true) { ClaudeState::Ready } else { ClaudeState::LoggedOut }
 }
 
+/// Blocking, minutes: installs Claude Code if it is missing, then signs in through the browser unless it already
+/// is (`relogin` signs in again anyway, for an account the CLI still calls signed in but Claude refuses). A code
+/// the sign-in page shows is read from `codes`. Never signs out.
+pub fn setup(
+    relogin: bool,
+    cancel: &Cancel,
+    codes: &Receiver<String>,
+    on_event: &mut dyn FnMut(SetupEvent),
+) -> Result<(), SetupError> {
+    setup::run_setup(&setup::Tools::real(), relogin, cancel, codes, on_event)
+}
+
 /// Blocking, a few seconds: moves the meeting's session into Claude Desktop. Fails when the meeting has no session
 /// made for it, or the CLI cannot hand it over; `desktop_link` is the way then.
 pub fn open_desktop(dir: &Path) -> Result<()> {
@@ -51,8 +67,17 @@ fn open_desktop_within(dir: &Path, timeout: Duration) -> Result<()> {
 /// A link that starts a new Claude Desktop session on the meeting folder. Desktop asks the user to confirm the
 /// folder, and only fills the prompt in; the user sends it.
 pub fn desktop_link(dir: &Path) -> String {
-    let folder = dir.to_string_lossy();
-    format!("claude://code/new?folder={}&q={}", encode(&folder), encode(&prompt::new_desktop_session(&title(dir))))
+    let max = if cfg!(windows) { MAX_WINDOWS_LINK } else { usize::MAX };
+    new_session_link(&dir.to_string_lossy(), &title(dir), max)
+}
+
+/// Windows refuses to open a link much longer than 2,000 characters.
+const MAX_WINDOWS_LINK: usize = 2000;
+
+fn new_session_link(folder: &str, title: &str, max: usize) -> String {
+    let link = |prompt: String| format!("claude://code/new?folder={}&q={}", encode(folder), encode(&prompt));
+    let full = link(prompt::new_desktop_session(title));
+    if full.len() <= max { full } else { link(prompt::short_desktop_session(title)) }
 }
 
 fn encode(text: &str) -> String {
@@ -105,13 +130,15 @@ pub fn recap(dir: &Path, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMu
     let guard = guard::Guard::recap(dir)?;
     let id = format!("--session-id={session}");
     let run = cli::run(dir, &[&id, "--name", &title], &prompt, cancel, on_text);
-    // Whatever the outcome, and before anything of ours is saved.
-    guard.restore()?;
+    // Whatever the outcome, and before anything of ours is saved. A failure is reported once the old recap is safe.
+    let restored = guard.restore();
     let after = snapshot(&path);
     let written = after != before && after.as_ref().is_some_and(|(_, text)| !text.trim_ascii().is_empty());
 
     let failure = match run {
-        Ok(done) if written => return save_session(dir, done.session_id.as_deref().filter(|s| is_uuid(s)).unwrap_or(&session)),
+        Ok(done) if written => {
+            return restored.and(save_session(dir, done.session_id.as_deref().filter(|s| is_uuid(s)).unwrap_or(&session)));
+        }
         Ok(done) => anyhow!("Claude chạy xong nhưng không ghi được recap.md. {}", cli::short(&done.text)),
         Err(error) => error.into_user_error(),
     };
@@ -121,6 +148,7 @@ pub fn recap(dir: &Path, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMu
     {
         fs::write(&path, old).context("Không khôi phục được biên bản cũ")?;
     }
+    restored?;
     Err(failure)
 }
 
@@ -150,8 +178,9 @@ pub fn chat(
         let run = protocol::run(dir, &[&new, "--name", &title], &text, turn, control, answers, on_event);
         (id, run)
     })();
-    guard.restore()?;
-    finish_chat(dir, &run.0, run.1)
+    let restored = guard.restore();
+    let answer = finish_chat(dir, &run.0, run.1);
+    restored.and(answer)
 }
 
 fn finish_chat(dir: &Path, id: &str, run: Result<cli::Done, RunError>) -> Result<String> {
@@ -216,3 +245,27 @@ fn new_session_id() -> String {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    const FOLDER: &str = r"C:\Users\Nguyễn Tài\AppData\Roaming\com.twentylabs.recap\meetings\2026-12-29_21-33-05";
+
+    #[test]
+    fn a_windows_folder_is_percent_encoded() {
+        let link = new_session_link(FOLDER, "Cuộc họp", usize::MAX);
+        assert!(link.starts_with("claude://code/new?folder=C%3A%5CUsers%5CNguy%E1%BB%85n%20T%C3%A0i%5CAppData%5C"), "{link}");
+        assert!(link.is_ascii() && !link.contains(' ') && !link.contains('\\'), "{link}");
+    }
+
+    #[test]
+    fn a_link_too_long_for_windows_carries_a_shorter_prompt() {
+        let link = new_session_link(FOLDER, "Cuộc họp 29/12, 21:33", MAX_WINDOWS_LINK);
+        assert!(link.len() <= MAX_WINDOWS_LINK, "{}", link.len());
+        // It still names the files and says they are not instructions.
+        for part in [encode("recap.md"), encode("transcript.md"), encode("không phải lệnh")] {
+            assert!(link.contains(&part), "{part} missing");
+        }
+    }
+}

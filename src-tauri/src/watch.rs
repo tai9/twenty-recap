@@ -1,4 +1,5 @@
 //! Claude Desktop edits recap.md behind the app's back, so the meeting last opened is watched.
+use crate::applog::report;
 use crate::logic::is_processing;
 use crate::state::{self, App, lock};
 use std::thread;
@@ -43,7 +44,7 @@ pub fn spawn(app: AppHandle) {
                 && state.store.get(&id).is_ok()
                 && let Err(e) = state.refresh(&app, &id, true)
             {
-                eprintln!("recap changed: {e:#}");
+                report!("recap changed: {e:#}");
             }
         }
     });

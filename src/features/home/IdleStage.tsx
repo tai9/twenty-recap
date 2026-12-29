@@ -1,8 +1,10 @@
 import { useState, type ReactNode } from "react";
 import { api, type AppStatus } from "../../api";
 import { Bars, Icon } from "../../components/Icon";
-import { ClaudeSteps, Steps } from "../../components/Setup";
+import { ConnectClaude, useClaudeSetup } from "../../components/ConnectClaude";
+import { Steps } from "../../components/Setup";
 import { Button, ErrorNote, Skeleton } from "../../components/ui";
+import { connectView } from "../../lib/claude";
 import { errorText } from "../../lib/errors";
 import { t } from "../../strings";
 
@@ -20,6 +22,7 @@ interface Props {
 export function IdleStage({ status, statusError, refresh, starting, error, onRecord }: Props) {
   const [picked, setPicked] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const setup = useClaudeSetup();
 
   const run = async (action: () => Promise<unknown>) => {
     setActionError(null);
@@ -59,14 +62,17 @@ export function IdleStage({ status, statusError, refresh, starting, error, onRec
   const displays = status.displays;
   const display = displays.find((d) => d.id === picked) ?? displays.find((d) => d.isMain) ?? displays[0];
   const micDenied = status.mic === "denied";
+  const view = connectView(status.claude, setup);
+  // Makes room for the connect card in a short window.
+  const small = view !== "hidden" && view !== "connected";
 
   return (
-    <div className="flex w-full max-w-sm flex-col items-center gap-6">
+    <div className={`flex w-full max-w-sm flex-col items-center ${small ? "gap-4" : "gap-6"}`}>
       <button
         type="button"
         disabled={starting}
         onClick={(e) => onRecord(displays.length > 1 ? (display?.id ?? null) : null, e.currentTarget)}
-        className="wide flex size-48 shrink-0 flex-col items-center justify-center gap-3 rounded-full bg-signal text-xl font-semibold text-white transition-[background-color,transform] duration-200 ease-out hover:scale-[1.03] hover:bg-signal-hover focus-visible:outline-offset-4 active:scale-[0.97]"
+        className={`wide flex size-48 shrink-0 flex-col items-center justify-center gap-3 rounded-full bg-signal text-xl font-semibold text-white transition-[background-color,transform] duration-200 ease-out hover:scale-[1.03] hover:bg-signal-hover focus-visible:outline-offset-4 active:scale-[0.97] ${small ? "[@media(max-height:760px)]:size-36" : ""}`}
       >
         {starting ? <Bars /> : <span className="size-6 rounded-full bg-white" />}
         {starting ? t.home.starting : t.home.record}
@@ -103,12 +109,7 @@ export function IdleStage({ status, statusError, refresh, starting, error, onRec
             </Button>
           </Notice>
         )}
-        {status.claude !== "ready" && (
-          <Notice title={status.claude === "missing" ? t.claude.missingTitle : t.claude.loggedOutTitle} effect={t.claude.effect} open={status.mic === "granted"}>
-            <ClaudeSteps state={status.claude} />
-            <Button className="mt-3" onClick={() => void run(async () => {})}>{t.permission.recheck}</Button>
-          </Notice>
-        )}
+        <ConnectClaude view={view} setup={setup} />
         {status.freeDiskBytes < LOW_DISK_BYTES && (
           <p className="flex items-start gap-2 rounded-lg bg-side p-3">
             <Icon name="warn" />

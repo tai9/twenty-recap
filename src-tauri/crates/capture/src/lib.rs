@@ -1,5 +1,5 @@
 //! Screen, system audio and microphone capture. macOS: Swift (ScreenCaptureKit + AVAssetWriter) behind a C ABI.
-//! Other systems: every call returns an error for now.
+//! Windows: Windows.Graphics.Capture, WASAPI and Media Foundation. Other systems: every call returns an error.
 use anyhow::Result;
 use std::path::PathBuf;
 
@@ -37,9 +37,17 @@ pub struct Options {
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as platform;
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(windows, test))]
+mod shared;
+// Not named `windows`: that is the crate with the system API.
+#[cfg(windows)]
+#[path = "windows/mod.rs"]
+mod win;
+#[cfg(windows)]
+use win as platform;
+#[cfg(not(any(target_os = "macos", windows)))]
 mod unsupported;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 use unsupported as platform;
 
 pub fn permission(kind: Kind) -> Permission { platform::permission(kind) }

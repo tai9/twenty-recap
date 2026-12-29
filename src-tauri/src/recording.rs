@@ -1,4 +1,5 @@
 //! Starting, stopping and discarding the one recording that can run at a time.
+use crate::applog::report;
 use crate::jobs;
 use crate::logic::level;
 use crate::state::{self, App, Slot, emit, lock};
@@ -7,7 +8,6 @@ use recap_capture::{Event, Options, Recorder, Track};
 use recap_core::asr::Transcriber;
 use recap_core::model::{Meeting, MeetingStatus, Speaker};
 use serde_json::json;
-use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -33,24 +33,37 @@ pub struct Active {
     awake: Option<KeepAwake>,
 }
 
-/// Keeps the Mac from sleeping while it lives.
-struct KeepAwake(Child);
+/// Keeps the Mac from sleeping while it lives. On Windows the recorder does that itself.
+#[cfg(target_os = "macos")]
+struct KeepAwake(std::process::Child);
 
+#[cfg(target_os = "macos")]
 impl KeepAwake {
     fn new() -> Option<Self> {
-        Command::new("/usr/bin/caffeinate")
+        std::process::Command::new("/usr/bin/caffeinate")
             .args(["-i", "-w", &std::process::id().to_string()])
             .spawn()
-            .map_err(|e| eprintln!("caffeinate: {e}"))
+            .map_err(|e| report!("caffeinate: {e}"))
             .ok()
             .map(KeepAwake)
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for KeepAwake {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+struct KeepAwake;
+
+#[cfg(not(target_os = "macos"))]
+impl KeepAwake {
+    fn new() -> Option<Self> {
+        None
     }
 }
 
@@ -115,7 +128,7 @@ fn capture(app: &AppHandle, id: &str, display_id: Option<u32>) -> Result<Active>
                 return;
             }
             if let Err(e) = store.append_segment(&id, &segment) {
-                eprintln!("append segment: {e:#}");
+                report!("append segment: {e:#}");
             }
             emit(&app, "transcript:segment", json!({ "meetingId": id, "segment": segment }));
         })
@@ -139,12 +152,13 @@ fn capture(app: &AppHandle, id: &str, display_id: Option<u32>) -> Result<Active>
                 }
             }
             Event::Interrupted(message) => {
+                report!("recording interrupted: {message}");
                 emit(&app, "recording:interrupted", json!({ "meetingId": id, "message": message }));
                 // Stopping from a capture thread would deadlock the recorder.
                 let (app, id) = (app.clone(), id.clone());
                 thread::spawn(move || {
                     if let Err(e) = stop(&app, Some(&id)) {
-                        eprintln!("stop after interruption: {e:#}");
+                        report!("stop after interruption: {e:#}");
                     }
                 });
             }
@@ -210,7 +224,7 @@ pub fn close(app: &AppHandle, only: Option<&str>, recap: bool) -> Result<Meeting
         m.status = MeetingStatus::Transcribing;
     });
     if let Err(e) = &stopped {
-        eprintln!("recorder stop: {e:#}");
+        report!("recorder stop: {e:#}");
     }
     jobs::spawn_transcript(app.clone(), id, transcriber, recap);
     set_slot(&state, Slot::Idle);
@@ -224,7 +238,7 @@ pub fn discard(app: &AppHandle) -> Result<()> {
     let Active { id, recorder, live, awake, .. } = active;
     live.discarded.store(true, Ordering::SeqCst);
     if let Err(e) = recorder.stop() {
-        eprintln!("recorder stop: {e:#}");
+        report!("recorder stop: {e:#}");
     }
     live.ended.store(true, Ordering::SeqCst);
     drop(awake);

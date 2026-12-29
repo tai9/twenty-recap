@@ -34,28 +34,64 @@ const FLAGS: &[&str] = &[
     "--include-partial-messages",
 ];
 
+/// The folders a CLI may be installed in.
+#[derive(Default)]
+struct Places {
+    path: Vec<PathBuf>,
+    home: Option<PathBuf>,
+    appdata: Option<PathBuf>,
+    localappdata: Option<PathBuf>,
+}
+
+/// Where to look, best first.
+fn candidates(windows: bool, places: &Places) -> Vec<PathBuf> {
+    let Places { path, home, appdata, localappdata } = places;
+    let home_dir = |name: &str| home.as_ref().map(|h| h.join(name));
+    if !windows {
+        let usual = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+        let dirs = path.iter().cloned().chain(home_dir(".local/bin")).chain(usual).chain(home_dir(".claude/local"));
+        return dirs.map(|dir| dir.join("claude")).collect();
+    }
+    // Claude Desktop puts a `Claude.exe` of its own in WindowsApps.
+    let on_path = path.iter().filter(|dir| !dir.to_string_lossy().contains("WindowsApps")).cloned();
+    let dirs: Vec<PathBuf> = home_dir(".local/bin")
+        .into_iter()
+        .chain(on_path)
+        .chain(appdata.as_ref().map(|d| d.join("npm")))
+        .chain(localappdata.as_ref().map(|d| d.join("Programs/claude")))
+        .chain(home_dir(".claude/local"))
+        .collect();
+    // Real executables first, also the one inside an npm install: a batch file needs cmd.exe to run.
+    let executables = dirs.iter().flat_map(|dir| {
+        [dir.join("claude.exe"), dir.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe")]
+    });
+    executables.chain(dirs.iter().map(|dir| dir.join("claude.cmd"))).collect()
+}
+
+/// Variables the CLI must not inherit; names are compared without case, as Windows does.
+fn is_inherited(name: &str, windows: bool) -> bool {
+    let name = name.to_uppercase();
+    // Where the user says Git Bash is; Claude Code on Windows needs it to use Bash.
+    let settings = name == "CLAUDE_CONFIG_DIR" || (windows && name == "CLAUDE_CODE_GIT_BASH_PATH");
+    (name.starts_with("CLAUDE") && !settings) || name == "ANTHROPIC_API_KEY" || name == "ANTHROPIC_AUTH_TOKEN"
+}
+
 pub fn find() -> Option<PathBuf> {
     if let Some(bin) = std::env::var_os("CLAUDE_BIN").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(bin)).filter(|p| p.is_file());
     }
-    let names: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] };
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
-    let home = var(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-    if let Some(home) = &home {
-        dirs.push(home.join(".local/bin"));
-    }
-    if cfg!(windows) {
-        dirs.extend(var("APPDATA").map(|d| d.join("npm")));
-        dirs.extend(var("LOCALAPPDATA").map(|d| d.join("Programs/claude")));
-    } else {
-        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    }
-    dirs.extend(home.map(|h| h.join(".claude/local")));
-    dirs.iter().flat_map(|dir| names.iter().map(move |name| dir.join(name))).find(|p| p.is_file())
+    let places = Places {
+        path: std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default(),
+        home: var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }),
+        appdata: var("APPDATA"),
+        localappdata: var("LOCALAPPDATA"),
+    };
+    candidates(cfg!(windows), &places).into_iter().find(|p| p.is_file())
 }
 
 /// The app may have been opened from inside Claude Code, and an API key would bypass the user's subscription.
+/// No console window appears on Windows. A `.cmd` file is run by std, which escapes the arguments for cmd.exe.
 pub fn command(bin: &Path) -> Command {
     let mut command = Command::new(bin);
     clean_env(&mut command, bin);
@@ -66,9 +102,7 @@ pub fn command(bin: &Path) -> Command {
 
 fn clean_env(command: &mut Command, bin: &Path) {
     for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy().to_uppercase();
-        let inherited = name.starts_with("CLAUDE") && name != "CLAUDE_CONFIG_DIR";
-        if inherited || name == "ANTHROPIC_API_KEY" || name == "ANTHROPIC_AUTH_TOKEN" {
+        if is_inherited(&key.to_string_lossy(), cfg!(windows)) {
             command.env_remove(key);
         }
     }
@@ -80,7 +114,25 @@ fn clean_env(command: &mut Command, bin: &Path) {
     command.env("PATH", std::env::join_paths(dirs).unwrap_or_else(|_| OsString::from(&path)));
 }
 
+/// `--desktop` insists on a terminal, so it gets a console of its own that stays hidden.
+#[cfg(windows)]
+pub fn open_desktop(bin: &Path, dir: &Path, session: &str, timeout: Duration) -> anyhow::Result<()> {
+    // A batch file cannot be started without cmd.exe; the link is the way then.
+    if !bin.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        return Err(anyhow!("Claude Code bản này không mở được phiên trong Claude Desktop."));
+    }
+    let env = std::env::vars_os().filter(|(key, _)| !is_inherited(&key.to_string_lossy(), true));
+    let resume = format!("--resume={session}");
+    match crate::windows::run_in_hidden_console(bin, &["--desktop", &resume], dir, env, timeout) {
+        Ok(Some(true)) => Ok(()),
+        Ok(Some(false)) => Err(anyhow!("Claude Code không mở được phiên trong Claude Desktop.")),
+        Ok(None) => Err(anyhow!("Claude Desktop không phản hồi.")),
+        Err(e) => Err(anyhow!("Không chạy được Claude Code ({e}).")),
+    }
+}
+
 /// `--desktop` insists on a terminal, so it runs under `script`, which provides one.
+#[cfg(not(windows))]
 pub fn open_desktop(bin: &Path, dir: &Path, session: &str, timeout: Duration) -> anyhow::Result<()> {
     let mut script = Command::new("/usr/bin/script");
     clean_env(&mut script, bin);
@@ -95,16 +147,24 @@ pub fn open_desktop(bin: &Path, dir: &Path, session: &str, timeout: Duration) ->
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| anyhow!("Không chạy được Claude Code ({e})."))?;
-    let mut child = Running(child);
+    let mut child = Running::new(child, false);
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        match child.0.try_wait()? {
+        match child.child.try_wait()? {
             Some(status) if status.success() => return Ok(()),
             Some(_) => return Err(anyhow!("Claude Code không mở được phiên trong Claude Desktop.")),
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     }
     Err(anyhow!("Claude Desktop không phản hồi."))
+}
+
+/// Asks the CLI. Blocking.
+pub fn logged_in(bin: &Path, cwd: &Path) -> bool {
+    // Logged out exits non-zero but still prints the JSON, so only the output matters.
+    let output = command(bin).args(["auth", "status"]).current_dir(cwd).output();
+    let status: Value = output.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
+    status["loggedIn"].as_bool() == Some(true)
 }
 
 pub struct Done {
@@ -131,29 +191,59 @@ fn failed(message: impl Into<String>) -> RunError {
 }
 
 /// Kills the CLI however the run ends, so an early return or a panic in a callback leaves nothing behind.
-struct Running(Child);
+pub(crate) struct Running {
+    pub(crate) child: Child,
+    /// The child leads a process group of its own, which ends with it.
+    #[cfg(unix)]
+    group: bool,
+    /// Everything the CLI starts, such as node behind claude.cmd. It also ends them if the app dies.
+    #[cfg(windows)]
+    job: Option<crate::windows::Job>,
+}
+
+impl Running {
+    pub(crate) fn new(child: Child, #[cfg_attr(not(unix), allow(unused_variables))] group: bool) -> Running {
+        #[cfg(windows)]
+        let job = {
+            use std::os::windows::io::AsRawHandle;
+            let held = crate::windows::Job::new(true).and_then(|job| job.assign(child.as_raw_handle()).map(|()| job));
+            held.map_err(|e| eprintln!("job object: {e}")).ok()
+        };
+        Running {
+            child,
+            #[cfg(unix)]
+            group,
+            #[cfg(windows)]
+            job,
+        }
+    }
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(Some(_))) {
+        // What the CLI left running goes too, even when the CLI itself has ended.
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.kill();
+        }
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
             return;
         }
-        // claude.cmd starts node as a child of its own.
-        #[cfg(windows)]
-        let _ = command(Path::new("taskkill")).args(["/T", "/F", "/PID", &self.0.id().to_string()]).output();
         // Asked first, so it can stop the commands its tools started.
         #[cfg(unix)]
-        if Command::new("/bin/kill").arg(self.0.id().to_string()).status().is_ok_and(|s| s.success()) {
+        let target = if self.group { format!("-{}", self.child.id()) } else { self.child.id().to_string() };
+        #[cfg(unix)]
+        if Command::new("/bin/kill").args(["-TERM", "--", &target]).status().is_ok_and(|s| s.success()) {
             let deadline = Instant::now() + Duration::from_secs(2);
             while Instant::now() < deadline {
-                if matches!(self.0.try_wait(), Ok(Some(_))) {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -220,10 +310,10 @@ impl Process {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| failed(format!("Không chạy được Claude Code ({e}).")))?;
-        let mut child = Running(child);
-        let stdin = child.0.stdin.take();
+        let mut child = Running::new(child, false);
+        let stdin = child.child.stdin.take();
         let (lines_tx, lines) = mpsc::channel();
-        if let Some(stdout) = child.0.stdout.take() {
+        if let Some(stdout) = child.child.stdout.take() {
             std::thread::spawn(move || {
                 for line in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
                     if lines_tx.send(line).is_err() {
@@ -235,7 +325,7 @@ impl Process {
         // Drained on its own thread so a chatty stderr never blocks the CLI; only the tail is kept.
         let errors = Arc::new(Mutex::new(Vec::new()));
         let (closed_tx, errors_closed) = mpsc::channel::<()>();
-        if let Some(mut stderr) = child.0.stderr.take() {
+        if let Some(mut stderr) = child.child.stderr.take() {
             let errors = errors.clone();
             std::thread::spawn(move || {
                 let _closed = closed_tx;
@@ -261,7 +351,7 @@ impl Process {
         if self.deadline.is_none() {
             if answered {
                 self.deadline = Some(Instant::now() + Duration::from_secs(10));
-            } else if matches!(self.child.0.try_wait(), Ok(Some(_))) {
+            } else if matches!(self.child.child.try_wait(), Ok(Some(_))) {
                 self.deadline = Some(Instant::now() + Duration::from_secs(2));
             }
         }
@@ -356,5 +446,53 @@ pub fn short(text: &str) -> String {
     match line.char_indices().nth(200) {
         Some((end, _)) => format!("{}…", &line[..end]),
         None => line,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn places() -> Places {
+        Places {
+            path: vec!["sys".into(), "Local/Microsoft/WindowsApps".into(), "tools".into()],
+            home: Some("home".into()),
+            appdata: Some("Roaming".into()),
+            localappdata: Some("Local".into()),
+        }
+    }
+
+    #[test]
+    fn windows_prefers_a_real_executable_over_the_npm_batch_file() {
+        let found = candidates(true, &places());
+        let at = |p: &str| found.iter().position(|c| c == Path::new(p)).unwrap_or_else(|| panic!("{p} not in {found:?}"));
+        assert_eq!(found[0], Path::new("home/.local/bin/claude.exe"));
+        assert!(at("tools/claude.exe") < at("sys/claude.cmd"));
+        // The npm package ships the native binary; running it needs no cmd.exe.
+        assert!(at("Roaming/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe") < at("Roaming/npm/claude.cmd"));
+        // Claude Desktop registers a `Claude.exe` there, which is not the CLI.
+        assert!(!found.iter().any(|c| c.to_string_lossy().contains("WindowsApps")), "{found:?}");
+    }
+
+    #[test]
+    fn unix_keeps_path_first_then_the_usual_folders() {
+        let found = candidates(false, &places());
+        let expected: Vec<PathBuf> = ["sys", "Local/Microsoft/WindowsApps", "tools", "home/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "home/.claude/local"]
+            .map(|d| Path::new(d).join("claude"))
+            .into();
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn claude_and_api_key_variables_are_dropped_whatever_their_case() {
+        for name in ["CLAUDECODE", "claude_code_session_id", "Anthropic_Api_Key", "ANTHROPIC_AUTH_TOKEN"] {
+            assert!(is_inherited(name, true) && is_inherited(name, false), "{name}");
+        }
+        for name in ["CLAUDE_CONFIG_DIR", "Path", "ANTHROPIC_MODEL"] {
+            assert!(!is_inherited(name, true), "{name}");
+        }
+        // Set by the user so that Claude Code finds Git Bash on Windows.
+        assert!(!is_inherited("CLAUDE_CODE_GIT_BASH_PATH", true));
+        assert!(is_inherited("CLAUDE_CODE_GIT_BASH_PATH", false));
     }
 }

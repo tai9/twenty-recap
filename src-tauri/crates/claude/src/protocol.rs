@@ -35,7 +35,7 @@ fn label(tool: &str) -> String {
         return format!("{server}: {}", name.join(" "));
     }
     match tool {
-        "Bash" => "Chạy lệnh",
+        "Bash" | "PowerShell" => "Chạy lệnh",
         "Write" => "Tạo file",
         "Edit" | "NotebookEdit" => "Sửa file",
         "Read" => "Đọc file",
@@ -55,7 +55,7 @@ fn label(tool: &str) -> String {
 fn summary(tool: &str, input: &Value) -> String {
     let file = |key| Path::new(text_of(input, key)).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let line = match tool {
-        "Bash" => text_of(input, "command").to_string(),
+        "Bash" | "PowerShell" => text_of(input, "command").to_string(),
         "Write" | "Edit" | "Read" => file("file_path"),
         "Glob" | "Grep" => text_of(input, "pattern").to_string(),
         "WebSearch" | "ToolSearch" => text_of(input, "query").to_string(),
@@ -77,7 +77,7 @@ fn request_detail(tool: &str, input: &Value) -> String {
         fields.map(|(k, v)| format!("\n{k}: {}", readable(v))).collect()
     };
     match tool {
-        "Bash" => format!("{}{}", text_of(input, "command"), others(&["command", "description"])),
+        "Bash" | "PowerShell" => format!("{}{}", text_of(input, "command"), others(&["command", "description"])),
         "Write" => format!(
             "{}{}\n\n{}",
             text_of(input, "file_path"),
@@ -98,8 +98,8 @@ fn request_detail(tool: &str, input: &Value) -> String {
 /// What "always allow" remembers: only what the user saw. None: it cannot be offered.
 fn rule(tool: &str, input: &Value) -> Option<String> {
     let key = match tool {
-        "Bash" if input["dangerouslyDisableSandbox"] == true => return None,
-        "Bash" => "command",
+        "Bash" | "PowerShell" if input["dangerouslyDisableSandbox"] == true => return None,
+        "Bash" | "PowerShell" => "command",
         "Read" | "Write" | "Edit" => "file_path",
         "NotebookEdit" => "notebook_path",
         "WebFetch" => "url",
@@ -314,6 +314,18 @@ mod tests {
         assert!(request_detail("mcp__x__send", &json!({ "body": long })).ends_with("END"));
         let bash = request_detail("Bash", &json!({ "command": "ls", "dangerouslyDisableSandbox": true }));
         assert_eq!(bash, "ls\ndangerouslyDisableSandbox: true");
+    }
+
+    /// Claude Code runs commands through PowerShell on a Windows without Git Bash.
+    #[test]
+    fn a_powershell_command_is_treated_like_a_bash_one() {
+        let input = json!({ "command": "ls", "description": "list" });
+        assert_eq!(label("PowerShell"), "Chạy lệnh");
+        assert_eq!(summary("PowerShell", &input), "ls");
+        assert_eq!(request_detail("PowerShell", &input), "ls");
+        assert!(rule("PowerShell", &input).is_some());
+        assert_ne!(rule("PowerShell", &input), rule("Bash", &input));
+        assert_eq!(rule("PowerShell", &json!({ "command": "ls", "dangerouslyDisableSandbox": true })), None);
     }
 
     #[test]
