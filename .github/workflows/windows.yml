@@ -1,0 +1,48 @@
+name: Windows
+
+on:
+  push:
+    branches: [feat/windows]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: windows-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: windows-
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm models
+      - run: pnpm test
+      - run: pnpm build
+      - run: cargo test --workspace
+        working-directory: src-tauri
+      - run: pnpm tauri build --bundles nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twenty-recap-windows
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          retention-days: 14
