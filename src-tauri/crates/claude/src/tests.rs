@@ -649,6 +649,31 @@ fn setup_installs_and_signs_in() {
     assert_eq!(events, [SetupEvent::Installing, SetupEvent::SigningIn, page()]);
 }
 
+/// An install that was cut off leaves a file that does not run.
+#[test]
+fn a_cli_that_does_not_run_is_installed_again() {
+    let body = format!("[ \"$1\" = --version ] && [ -f ../broken ] && exit 1\n{}", cli_script("exit 1"));
+    let fake = Fake::new("setup-broken", &body);
+    fs::write(fake.root.join("broken"), "").unwrap();
+    fs::write(fake.root.join("signed-in"), "").unwrap();
+    let tools = Tools {
+        installer: || {
+            let mut installer = std::process::Command::new("/bin/sh");
+            let root = std::path::Path::new(&std::env::var_os("CLAUDE_BIN").unwrap()).parent().unwrap().to_owned();
+            installer.arg("-c").arg("rm broken").current_dir(root);
+            installer
+        },
+        ..tools(&fake)
+    };
+    let (result, events) = set_up(&tools, None);
+    result.unwrap();
+    assert_eq!(events, [SetupEvent::Installing]);
+    // One that the installer cannot mend is a failure, not a success.
+    fs::write(fake.root.join("broken"), "").unwrap();
+    let tools = Tools { installer: || std::process::Command::new("true"), ..tools };
+    assert!(set_up(&tools, None).0.is_err());
+}
+
 #[test]
 fn a_signed_in_cli_needs_nothing() {
     let fake = Fake::new("setup-done", &cli_script("exit 1"));

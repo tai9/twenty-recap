@@ -29,8 +29,8 @@ pub trait Movie {
 }
 
 pub enum Message {
-    /// 48 kHz mono.
-    Audio { track: Track, time: f64, samples: Vec<f32> },
+    /// 48 kHz mono. `source` tells the devices of one track apart; no samples: the device was just opened.
+    Audio { track: Track, source: usize, time: f64, samples: Vec<f32> },
     /// Several times a second. The time is read before queueing: sound that arrived earlier is then always handled first.
     Tick(f64),
     Interrupt(String, f64),
@@ -45,7 +45,7 @@ pub fn run<M: Movie>(movie: M, size: (usize, usize), latest: Latest, shots_dir: 
     let mut session = Session::new(movie, size, latest, shots_dir, on_event, log);
     while let Ok(message) = inbox.recv() {
         match message {
-            Message::Audio { track, time, samples } => session.audio(track, &samples, time),
+            Message::Audio { track, source, time, samples } => session.audio(track, source, &samples, time),
             Message::Tick(time) => session.tick(time),
             Message::Interrupt(why, time) => session.interrupt(why, time),
             Message::Finish(time, reply) => {
@@ -63,7 +63,7 @@ struct Session<M> {
     black: Arc<Picture>,
     latest: Latest,
     system: TrackTimeline,
-    /// Exists from the first sound on: a microphone can be connected in the middle of the meeting.
+    /// Exists once one was opened: a microphone can be connected in the middle of the meeting.
     mic: Option<TrackTimeline>,
     mixed: usize,
     frames: u64,
@@ -116,7 +116,7 @@ impl<M: Movie> Session<M> {
         }
     }
 
-    fn audio(&mut self, track: Track, samples: &[f32], time: f64) {
+    fn audio(&mut self, track: Track, source: usize, samples: &[f32], time: f64) {
         if self.frozen.is_some() {
             return;
         }
@@ -132,7 +132,7 @@ impl<M: Movie> Session<M> {
                 })
             }
         };
-        line.push(samples, time);
+        line.push(source, samples, time);
         self.mix(PIECE, time);
     }
 
@@ -308,8 +308,8 @@ mod tests {
             if step == 15 { *rig.latest.lock().unwrap() = Some(page(1)) }
             if step == 700 { *rig.latest.lock().unwrap() = Some(page(2)) }
             let jitter = if step % 2 == 0 { 0.003 } else { -0.003 };
-            if !(5.0..10.0).contains(&t) { rig.session.audio(Track::System, &tone(t, 440.0), t + jitter) }
-            if (13.0..20.0).contains(&t) { rig.session.audio(Track::Mic, &tone(t, 1000.0), t + jitter) }
+            if !(5.0..10.0).contains(&t) { rig.session.audio(Track::System, 0, &tone(t, 440.0), t + jitter) }
+            if (13.0..20.0).contains(&t) { rig.session.audio(Track::Mic, 0, &tone(t, 1000.0), t + jitter) }
             rig.session.tick(t + 0.02);
         }
         assert_eq!(rig.session.finish(30.05).unwrap(), 30.05);
@@ -350,7 +350,7 @@ mod tests {
         });
         let (inbox, messages) = channel();
         for step in 0..80 { inbox.send(Message::Tick(step as f64 * 0.1)).unwrap() }
-        inbox.send(Message::Audio { track: Track::System, time: 7.98, samples: vec![0.0; 960] }).unwrap();
+        inbox.send(Message::Audio { track: Track::System, source: 0, time: 7.98, samples: vec![0.0; 960] }).unwrap();
         inbox.send(Message::Interrupt("hết".into(), 8.0)).unwrap();
         let (reply, closed) = channel();
         inbox.send(Message::Finish(9.0, reply)).unwrap();

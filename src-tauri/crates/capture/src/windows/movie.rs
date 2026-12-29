@@ -210,7 +210,7 @@ impl Movie for Mp4 {
                 attempt = fragments::index(&path, expected);
             }
             match attempt {
-                Ok(()) => log.line("index written"),
+                Ok(_) => log.line("index written"),
                 // The fragmented file plays, but seeking can be slow or missing.
                 Err(e) => log.line(format!("no index, the file stays fragmented: {e:#}")),
             }

@@ -27,13 +27,20 @@ fn setup(app: &mut tauri::App) -> anyhow::Result<()> {
     std::fs::create_dir_all(data_dir.join("meetings"))?;
     let store = Store::open(&data_dir)?;
     // Before the window asks for the list. A broken meeting must not keep the app from opening.
-    if let Err(e) = store.recover() {
-        report!("recover: {e:#}");
-    }
+    let recovered = store.recover().unwrap_or_else(|e| {
+        report("recover", e);
+        Vec::new()
+    });
+    let cut_short = logic::cut_short_videos(&store, &recovered);
     let prune = store.clone();
     std::thread::spawn(move || {
+        for video in cut_short {
+            if let Err(e) = recap_capture::repair_video(&video) {
+                report("repair video", e);
+            }
+        }
         if let Err(e) = prune.prune_videos() {
-            report!("prune videos: {e:#}");
+            report("prune videos", e);
         }
     });
     let source = cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")));
@@ -55,7 +62,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| Ok(setup(app).inspect_err(|e| report!("start: {e:#}"))?))
+        .setup(|app| Ok(setup(app).inspect_err(|e| report("start", e))?))
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
                 && quit::must_wait(window.app_handle())

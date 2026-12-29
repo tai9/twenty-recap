@@ -190,9 +190,10 @@ fn read_fragment(moof: &[u8], start: u64, file_end: u64, tracks: &mut [Track], i
     Ok(true)
 }
 
-/// Also repairs a file cut by a crash. `expected` is the duration in seconds; when the result would be far from it,
-/// nothing is changed. The file is untouched on any error before the new index is written.
-pub fn index(path: &Path, expected: Option<f64>) -> Result<()> {
+/// Also repairs a file cut by a crash. False when the file is already a normal MP4, which is left alone.
+/// `expected` is the duration in seconds; when the result would be far from it, nothing is changed.
+/// The file still plays as before after any error.
+pub fn index(path: &Path, expected: Option<f64>) -> Result<bool> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let file_end = file.metadata()?.len();
 
@@ -221,6 +222,7 @@ pub fn index(path: &Path, expected: Option<f64>) -> Result<()> {
             file.read_exact(&mut body)?;
             if kind == *b"moov" {
                 ensure!(moov.is_empty(), "two indexes");
+                if child(&body, b"mvex").is_err() { return Ok(false) }
                 (tracks, by_id) = read_tracks(&body)?;
                 moov = body;
             } else {
@@ -245,12 +247,15 @@ pub fn index(path: &Path, expected: Option<f64>) -> Result<()> {
 
     if end < file_end { file.set_len(end)? }
     file.seek(SeekFrom::Start(end))?;
-    file.write_all(&new)?;
     // On disk before the old index goes away.
-    file.sync_all()?;
+    if let Err(e) = file.write_all(&new).and_then(|_| file.sync_all()) {
+        // The disk is full: without the unfinished index the fragments still play.
+        file.set_len(end)?;
+        return Err(e.into());
+    }
     rename(&mut file, &old)?;
     file.sync_all()?;
-    Ok(())
+    Ok(true)
 }
 
 fn rename(file: &mut File, boxes: &[(Kind, u64)]) -> Result<()> {
@@ -408,16 +413,16 @@ mod tests {
             let before = (packets(&path, "v"), packets(&path, "a"), pictures(&path, "0"));
             let seconds = || run("ffprobe", &["-show_entries", "format=duration", "-of", "csv=p=0", path.to_str().unwrap()]).trim().parse::<f64>().unwrap();
             let duration = seconds();
-            index(&path, Some(20.0)).unwrap();
+            assert!(index(&path, Some(20.0)).unwrap());
             assert_eq!((packets(&path, "v"), packets(&path, "a"), pictures(&path, "0")), before, "{name}");
             assert_eq!(before.0.len(), 200);
             let bytes = std::fs::read(&path).unwrap();
             let kinds: Vec<Kind> = children(&bytes).unwrap().iter().map(|c| c.0).collect();
             assert!(kinds.ends_with(b"moov".as_chunks().0) && !kinds.contains(b"moof") && !kinds.contains(b"mfra"), "{name}");
             assert!((seconds() - duration).abs() < 0.05, "{name}: {} instead of {duration}", seconds());
-            // Seeking works, and a second pass refuses to touch the file.
+            // Seeking works, and a second pass does not touch the file.
             pictures(&path, "13.3");
-            assert!(index(&path, None).is_err());
+            assert!(!index(&path, None).unwrap());
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
         }
     }

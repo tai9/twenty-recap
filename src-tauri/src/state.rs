@@ -152,7 +152,7 @@ impl App {
         if let Some(title) = renamed
             && let Err(e) = self.rename(app, id, &title)
         {
-            report!("rename after run: {e:#}");
+            report("rename after run", e);
         }
         stopped
     }
@@ -194,7 +194,7 @@ pub fn get(app: &AppHandle) -> tauri::State<'_, App> {
 
 pub fn emit<T: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: T) {
     if let Err(e) = app.emit(event, payload) {
-        report!("emit {event}: {e}");
+        report("emit", e);
     }
 }
 

@@ -35,22 +35,33 @@ impl Job {
         }
         let job = Job(handle);
         if kill_on_close {
-            // SAFETY: all zeroes is a valid value of this plain struct, and its size is passed along.
-            let set = unsafe {
-                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                SetInformationJobObject(
-                    job.0,
-                    JobObjectExtendedLimitInformation,
-                    (&raw const limits).cast::<c_void>(),
-                    size_of_val(&limits) as u32,
-                )
-            };
-            if set == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
         }
         Ok(job)
+    }
+
+    /// Closing the job then leaves what is still in it running.
+    pub fn release(&self) {
+        // Failing would mean those processes end with the job, which there is nothing to do about.
+        let _ = self.limit(0);
+    }
+
+    fn limit(&self, flags: u32) -> io::Result<()> {
+        // SAFETY: all zeroes is a valid value of this plain struct, and its size is passed along.
+        let set = unsafe {
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = flags;
+            SetInformationJobObject(
+                self.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast::<c_void>(),
+                size_of_val(&limits) as u32,
+            )
+        };
+        if set == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     pub fn assign(&self, process: RawHandle) -> io::Result<()> {

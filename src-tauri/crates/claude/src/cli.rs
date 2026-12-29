@@ -94,13 +94,27 @@ pub fn find() -> Option<PathBuf> {
 /// No console window appears on Windows. A `.cmd` file is run by std, which escapes the arguments for cmd.exe.
 pub fn command(bin: &Path) -> Command {
     let mut command = Command::new(bin);
-    clean_env(&mut command, bin);
+    clean_env(&mut command, bin, cfg!(windows));
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
     command
 }
 
-fn clean_env(command: &mut Command, bin: &Path) {
+/// Keeps cmd.exe, which runs claude.cmd and Claude's own commands, from starting a program found in the meeting
+/// folder.
+const NO_CWD_SEARCH: (&str, &str) = ("NoDefaultCurrentDirectoryInExePath", "1");
+
+/// The environment of the hidden console.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn console_env(vars: impl Iterator<Item = (OsString, OsString)>) -> impl Iterator<Item = (OsString, OsString)> {
+    let ours = (NO_CWD_SEARCH.0.into(), NO_CWD_SEARCH.1.into());
+    vars.filter(|(key, _)| !is_inherited(&key.to_string_lossy(), true)).chain([ours])
+}
+
+fn clean_env(command: &mut Command, bin: &Path, windows: bool) {
+    if windows {
+        command.env(NO_CWD_SEARCH.0, NO_CWD_SEARCH.1);
+    }
     for (key, _) in std::env::vars_os() {
         if is_inherited(&key.to_string_lossy(), cfg!(windows)) {
             command.env_remove(key);
@@ -121,7 +135,7 @@ pub fn open_desktop(bin: &Path, dir: &Path, session: &str, timeout: Duration) ->
     if !bin.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
         return Err(anyhow!("Claude Code bản này không mở được phiên trong Claude Desktop."));
     }
-    let env = std::env::vars_os().filter(|(key, _)| !is_inherited(&key.to_string_lossy(), true));
+    let env = console_env(std::env::vars_os());
     let resume = format!("--resume={session}");
     match crate::windows::run_in_hidden_console(bin, &["--desktop", &resume], dir, env, timeout) {
         Ok(Some(true)) => Ok(()),
@@ -135,7 +149,7 @@ pub fn open_desktop(bin: &Path, dir: &Path, session: &str, timeout: Duration) ->
 #[cfg(not(windows))]
 pub fn open_desktop(bin: &Path, dir: &Path, session: &str, timeout: Duration) -> anyhow::Result<()> {
     let mut script = Command::new("/usr/bin/script");
-    clean_env(&mut script, bin);
+    clean_env(&mut script, bin, cfg!(windows));
     let child = script
         .args(["-q", "/dev/null"])
         .arg(bin)
@@ -147,7 +161,7 @@ pub fn open_desktop(bin: &Path, dir: &Path, session: &str, timeout: Duration) ->
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| anyhow!("Không chạy được Claude Code ({e})."))?;
-    let mut child = Running::new(child, false);
+    let mut child = Running::new(child, false, true);
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         match child.child.try_wait()? {
@@ -157,6 +171,11 @@ pub fn open_desktop(bin: &Path, dir: &Path, session: &str, timeout: Duration) ->
         }
     }
     Err(anyhow!("Claude Desktop không phản hồi."))
+}
+
+/// Whether the file is a CLI that starts; a cut off install is not. Blocking.
+pub fn runs(bin: &Path, cwd: &Path) -> bool {
+    command(bin).arg("--version").current_dir(cwd).output().is_ok_and(|o| o.status.success())
 }
 
 /// Asks the CLI. Blocking.
@@ -190,25 +209,31 @@ fn failed(message: impl Into<String>) -> RunError {
     RunError::Failed { message: message.into(), session_lost: false }
 }
 
-/// Kills the CLI however the run ends, so an early return or a panic in a callback leaves nothing behind.
+/// Kills the CLI however the run ends, so an early return or a panic in a callback leaves nothing behind. What a
+/// CLI that ended by itself left open, such as a browser or a spreadsheet, stays open.
 pub(crate) struct Running {
     pub(crate) child: Child,
     /// The child leads a process group of its own, which ends with it.
     #[cfg(unix)]
     group: bool,
-    /// Everything the CLI starts, such as node behind claude.cmd. It also ends them if the app dies.
+    /// Everything the CLI starts, such as node behind claude.cmd. It ends them if the app dies mid-run.
     #[cfg(windows)]
     job: Option<crate::windows::Job>,
 }
 
 impl Running {
-    pub(crate) fn new(child: Child, #[cfg_attr(not(unix), allow(unused_variables))] group: bool) -> Running {
+    /// `tree`: whether stopping the child also stops everything it started.
+    pub(crate) fn new(
+        child: Child,
+        #[cfg_attr(not(unix), allow(unused_variables))] group: bool,
+        #[cfg_attr(not(windows), allow(unused_variables))] tree: bool,
+    ) -> Running {
         #[cfg(windows)]
-        let job = {
+        let job = tree.then(|| {
             use std::os::windows::io::AsRawHandle;
             let held = crate::windows::Job::new(true).and_then(|job| job.assign(child.as_raw_handle()).map(|()| job));
             held.map_err(|e| eprintln!("job object: {e}")).ok()
-        };
+        }).flatten();
         Running {
             child,
             #[cfg(unix)]
@@ -221,13 +246,17 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        // What the CLI left running goes too, even when the CLI itself has ended.
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            #[cfg(windows)]
+            if let Some(job) = &self.job {
+                job.release();
+            }
+            return;
+        }
+        // Cancelled or out of time.
         #[cfg(windows)]
         if let Some(job) = &self.job {
             job.kill();
-        }
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
-            return;
         }
         // Asked first, so it can stop the commands its tools started.
         #[cfg(unix)]
@@ -310,7 +339,7 @@ impl Process {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| failed(format!("Không chạy được Claude Code ({e}).")))?;
-        let mut child = Running::new(child, false);
+        let mut child = Running::new(child, false, true);
         let stdin = child.child.stdin.take();
         let (lines_tx, lines) = mpsc::channel();
         if let Some(stdout) = child.child.stdout.take() {
@@ -481,6 +510,19 @@ mod tests {
             .map(|d| Path::new(d).join("claude"))
             .into();
         assert_eq!(found, expected);
+    }
+
+    /// cmd.exe would otherwise run a program from the meeting folder, which others' words can fill.
+    #[test]
+    fn windows_children_never_search_their_folder_for_programs() {
+        let set = |windows| {
+            let mut command = Command::new("claude");
+            clean_env(&mut command, Path::new("claude"), windows);
+            command.get_envs().any(|(k, v)| k == "NoDefaultCurrentDirectoryInExePath" && v.is_some_and(|v| v == "1"))
+        };
+        assert!(set(true) && !set(false));
+        let env: Vec<_> = console_env([("ANTHROPIC_API_KEY".into(), "k".into()), ("Path".into(), "p".into())].into_iter()).collect();
+        assert_eq!(env, [("Path".into(), "p".into()), ("NoDefaultCurrentDirectoryInExePath".into(), "1".into())]);
     }
 
     #[test]

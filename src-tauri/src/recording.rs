@@ -8,6 +8,7 @@ use recap_capture::{Event, Options, Recorder, Track};
 use recap_core::asr::Transcriber;
 use recap_core::model::{Meeting, MeetingStatus, Speaker};
 use serde_json::json;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -43,7 +44,7 @@ impl KeepAwake {
         std::process::Command::new("/usr/bin/caffeinate")
             .args(["-i", "-w", &std::process::id().to_string()])
             .spawn()
-            .map_err(|e| report!("caffeinate: {e}"))
+            .map_err(|e| report("caffeinate", e))
             .ok()
             .map(KeepAwake)
     }
@@ -79,6 +80,18 @@ fn set_slot(state: &App, slot: Slot) {
     state.changed.notify_all();
 }
 
+/// A recording that never started leaves its folder behind for no one; the reason it did not is kept.
+fn drop_unstarted(meeting_dir: &Path, data_dir: &Path) {
+    let logs = data_dir.join("logs");
+    let log = meeting_dir.join("capture.log");
+    if log.is_file()
+        && let Err(e) = std::fs::create_dir_all(&logs).and_then(|()| std::fs::copy(&log, logs.join("capture-last.log")))
+    {
+        report("keep the capture log", e);
+    }
+    let _ = std::fs::remove_dir_all(meeting_dir);
+}
+
 pub fn start(app: &AppHandle, display_id: Option<u32>) -> Result<Meeting> {
     let state = state::get(app);
     {
@@ -105,7 +118,7 @@ pub fn start(app: &AppHandle, display_id: Option<u32>) -> Result<Meeting> {
         Err(e) => {
             // Nothing was recorded; do not leave an empty meeting behind.
             if let Ok(dir) = state.store.dir(&meeting.id) {
-                let _ = std::fs::remove_dir_all(dir);
+                drop_unstarted(&dir, &state.data_dir);
             }
             set_slot(&state, Slot::Idle);
             Err(e)
@@ -128,7 +141,7 @@ fn capture(app: &AppHandle, id: &str, display_id: Option<u32>) -> Result<Active>
                 return;
             }
             if let Err(e) = store.append_segment(&id, &segment) {
-                report!("append segment: {e:#}");
+                report("append segment", e);
             }
             emit(&app, "transcript:segment", json!({ "meetingId": id, "segment": segment }));
         })
@@ -152,13 +165,13 @@ fn capture(app: &AppHandle, id: &str, display_id: Option<u32>) -> Result<Active>
                 }
             }
             Event::Interrupted(message) => {
-                report!("recording interrupted: {message}");
+                report("recording interrupted", &message);
                 emit(&app, "recording:interrupted", json!({ "meetingId": id, "message": message }));
                 // Stopping from a capture thread would deadlock the recorder.
                 let (app, id) = (app.clone(), id.clone());
                 thread::spawn(move || {
                     if let Err(e) = stop(&app, Some(&id)) {
-                        report!("stop after interruption: {e:#}");
+                        report("stop after interruption", e);
                     }
                 });
             }
@@ -224,7 +237,7 @@ pub fn close(app: &AppHandle, only: Option<&str>, recap: bool) -> Result<Meeting
         m.status = MeetingStatus::Transcribing;
     });
     if let Err(e) = &stopped {
-        report!("recorder stop: {e:#}");
+        report("recorder stop", e);
     }
     jobs::spawn_transcript(app.clone(), id, transcriber, recap);
     set_slot(&state, Slot::Idle);
@@ -238,7 +251,7 @@ pub fn discard(app: &AppHandle) -> Result<()> {
     let Active { id, recorder, live, awake, .. } = active;
     live.discarded.store(true, Ordering::SeqCst);
     if let Err(e) = recorder.stop() {
-        report!("recorder stop: {e:#}");
+        report("recorder stop", e);
     }
     live.ended.store(true, Ordering::SeqCst);
     drop(awake);
@@ -246,4 +259,27 @@ pub fn discard(app: &AppHandle) -> Result<()> {
     let result = state.store.dir(&id).and_then(|dir| state::trash(&dir));
     set_slot(&state, Slot::Idle);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recording_that_never_started_keeps_its_capture_log() {
+        let data = std::env::temp_dir().join(format!("recap-unstarted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        for log in [Some("no encoder"), None] {
+            let dir = data.join("meetings/a");
+            std::fs::create_dir_all(dir.join("shots")).unwrap();
+            if let Some(text) = log {
+                std::fs::write(dir.join("capture.log"), text).unwrap();
+            }
+            drop_unstarted(&dir, &data);
+            assert!(!dir.exists());
+            // A failure without a log leaves the earlier one.
+            assert_eq!(std::fs::read_to_string(data.join("logs/capture-last.log")).unwrap(), "no encoder");
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
 }

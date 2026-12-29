@@ -101,8 +101,8 @@ fn a_synthetic_meeting_reads_back_whole() {
     for step in 0..200 {
         let t = step as f64 * 0.1;
         if step % 30 == 0 { *latest.lock().unwrap() = Some(Arc::new(picture(step))) }
-        if t < 10.0 { inbox.send(Message::Audio { track: Track::System, time: t, samples: tone(t, 440.0) }).unwrap() }
-        inbox.send(Message::Audio { track: Track::Mic, time: t, samples: tone(t, 1000.0) }).unwrap();
+        if t < 10.0 { inbox.send(Message::Audio { track: Track::System, source: 0, time: t, samples: tone(t, 440.0) }).unwrap() }
+        inbox.send(Message::Audio { track: Track::Mic, source: 0, time: t, samples: tone(t, 1000.0) }).unwrap();
         inbox.send(Message::Tick(t + 0.1)).unwrap();
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -134,7 +134,7 @@ fn an_unfinished_file_is_readable() {
     *latest.lock().unwrap() = Some(Arc::new(picture(1)));
     for step in 0..300 {
         let t = step as f64 * 0.1;
-        inbox.send(Message::Audio { track: Track::System, time: t, samples: tone(t, 440.0) }).unwrap();
+        inbox.send(Message::Audio { track: Track::System, source: 0, time: t, samples: tone(t, 440.0) }).unwrap();
         inbox.send(Message::Tick(t + 0.1)).unwrap();
         std::thread::sleep(Duration::from_millis(10));
     }

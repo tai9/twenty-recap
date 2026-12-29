@@ -14,11 +14,11 @@ use tauri_plugin_dialog::DialogExt;
 
 type Reply<T> = Result<T, String>;
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Reply<T> {
+async fn blocking<T: Send + 'static, F: FnOnce() -> Result<T> + Send + 'static>(f: F) -> Reply<T> {
     match tauri::async_runtime::spawn_blocking(f).await {
         Ok(result) => result.map_err(|e| {
             let message = format!("{e:#}");
-            report!("command failed: {message}");
+            report(std::any::type_name::<F>(), &message);
             message
         }),
         Err(e) => Err(format!("Lỗi trong ứng dụng: {e}")),
@@ -45,7 +45,7 @@ pub async fn get_status(app: AppHandle) -> Reply<AppStatus> {
             mic: recap_capture::permission(Kind::Mic),
             claude: recap_claude::state(),
             displays: recap_capture::displays().unwrap_or_else(|e| {
-                report!("displays: {e:#}");
+                report("displays", e);
                 Vec::new()
             }),
             active_meeting_id: recording::active_id(&state),

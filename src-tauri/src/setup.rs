@@ -1,5 +1,5 @@
 //! The one-button setup of Claude Code: one run at a time, kept here so that a reloaded window finds it again.
-use crate::applog::report;
+use crate::applog;
 use crate::state::{self, emit, lock};
 use crate::os;
 use anyhow::{Result, anyhow, bail};
@@ -132,7 +132,7 @@ pub fn start(app: &AppHandle, relogin: bool) {
             }
         });
         if let Err(SetupError::Failed { detail, .. }) = &result {
-            report!("claude setup: {detail}");
+            applog::note(&format!("claude setup: {detail}"));
         }
         let status = lock(&state::get(&app).setup).end(id, &result);
         if let Some(status) = status {

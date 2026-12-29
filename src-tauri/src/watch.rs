@@ -44,7 +44,7 @@ pub fn spawn(app: AppHandle) {
                 && state.store.get(&id).is_ok()
                 && let Err(e) = state.refresh(&app, &id, true)
             {
-                report!("recap changed: {e:#}");
+                report("recap changed", e);
             }
         }
     });

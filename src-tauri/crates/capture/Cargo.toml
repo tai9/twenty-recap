@@ -5,8 +5,10 @@ edition.workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
 anyhow.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 jpeg-encoder = "0.6"

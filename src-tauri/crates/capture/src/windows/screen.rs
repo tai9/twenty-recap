@@ -41,21 +41,25 @@ pub fn run(display: Option<u32>, shared: &Shared, latest: &Latest, inbox: &Sende
     let mut screen = Some(screen);
     let mut ready = Some(ready);
     let begun = Instant::now();
-    let mut lost: Option<Instant> = None;
+    // On the recording clock: after sleep, the screen gets its full time to come back.
+    let mut lost: Option<f64> = None;
+    let mut reopened = 0;
     let mut last_error = String::new();
     while !shared.stopped() {
         let result = match &mut screen {
             Some(open) => open.follow(size, latest, id),
             None => displays::find(Some(id)).context("Màn hình đang ghi đã bị ngắt kết nối.").and_then(|monitor| {
                 let open = Screen::open(&monitor, shared)?;
-                shared.log.line("screen: opened again");
+                // It could go on for the whole meeting.
+                reopened += 1;
+                if reopened <= 20 { shared.log.line("screen: opened again") }
                 screen = Some(open);
+                lost = None;
                 Ok(false)
             }),
         };
         match result {
             Ok(new_picture) => {
-                if new_picture { lost = None }
                 // A screen that is off sends nothing; the video then starts black.
                 if (new_picture || begun.elapsed() > Duration::from_secs(3)) && let Some(ready) = ready.take() {
                     let _ = ready.send(Ok(size));
@@ -66,7 +70,8 @@ pub fn run(display: Option<u32>, shared: &Shared, latest: &Latest, inbox: &Sende
                 if text != last_error { shared.log.line(format!("screen: {text}")) }
                 last_error = text;
                 screen = None;
-                if lost.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(5) {
+                let now = shared.clock.now();
+                if now - *lost.get_or_insert(now) > 5.0 {
                     match ready.take() {
                         Some(ready) => { let _ = ready.send(Err(e)); }
                         None => { let _ = inbox.send(Message::Interrupt(last_error, shared.clock.now())); }

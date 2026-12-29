@@ -60,7 +60,7 @@ pub(crate) fn run_setup(
     codes: &Receiver<String>,
     on_event: &mut dyn FnMut(SetupEvent),
 ) -> Result<(), SetupError> {
-    let bin = match (tools.find)() {
+    let bin = match (tools.find)().filter(|bin| cli::runs(bin, &tools.cwd)) {
         Some(bin) => bin,
         None => {
             on_event(SetupEvent::Installing);
@@ -97,14 +97,14 @@ pub(crate) fn installer() -> Command {
 }
 
 /// A child with all it prints, chunk by chunk: a prompt does not end its line.
-fn start(mut command: Command, group: bool) -> Result<(Running, Option<ChildStdin>, Receiver<Vec<u8>>), SetupError> {
+fn start(mut command: Command, group: bool, tree: bool) -> Result<(Running, Option<ChildStdin>, Receiver<Vec<u8>>), SetupError> {
     let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| failed("Không chạy được trình cài đặt trên máy này.", format!("spawn: {e}")))?;
-    let mut child = Running::new(child, group);
+    let mut child = Running::new(child, group, tree);
     let (send, output) = mpsc::channel();
     let stdout = child.child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>);
     let stderr = child.child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>);
@@ -123,18 +123,18 @@ fn start(mut command: Command, group: bool) -> Result<(Running, Option<ChildStdi
     Ok((child, stdin, output))
 }
 
-/// Runs until the child exits, showing `look` everything it printed so far. Returns whether it succeeded.
+/// Runs until the child exits, showing `look` everything it printed so far. Returns its exit code.
 fn follow(
     child: &mut Running,
     output: &Receiver<Vec<u8>>,
     cancel: &Cancel,
     timeout: Duration,
     look: &mut dyn FnMut(&str),
-) -> Result<(bool, String), SetupError> {
+) -> Result<(Option<i32>, String), SetupError> {
     let started = Instant::now();
     let mut printed: Vec<u8> = Vec::new();
     // Something the child started may hold the pipes open after it is gone.
-    let mut exited: Option<(Instant, bool)> = None;
+    let mut exited: Option<(Instant, Option<i32>)> = None;
     loop {
         if cancel.is_cancelled() {
             return Err(SetupError::Cancelled);
@@ -153,11 +153,11 @@ fn follow(
         if exited.is_none()
             && let Ok(Some(status)) = child.child.try_wait()
         {
-            exited = Some((Instant::now(), status.success()));
+            exited = Some((Instant::now(), status.code()));
         }
         match exited {
-            Some((at, ok)) if closed || at.elapsed() > Duration::from_secs(2) => {
-                return Ok((ok, String::from_utf8_lossy(&printed).into_owned()));
+            Some((at, code)) if closed || at.elapsed() > Duration::from_secs(2) => {
+                return Ok((code, String::from_utf8_lossy(&printed).into_owned()));
             }
             _ if started.elapsed() > timeout => return Err(failed("Hết thời gian chờ. Hãy thử lại.", "timeout")),
             _ if closed => std::thread::sleep(Duration::from_millis(50)),
@@ -167,14 +167,13 @@ fn follow(
 }
 
 fn install(tools: &Tools, cancel: &Cancel) -> Result<PathBuf, SetupError> {
-    let (mut child, stdin, output) = start((tools.installer)(), true)?;
+    let (mut child, stdin, output) = start((tools.installer)(), true, true)?;
     drop(stdin);
-    let (_, printed) = follow(&mut child, &output, cancel, tools.install_timeout, &mut |_| {})?;
-    // Whatever it said, what counts is whether the CLI is there now.
-    (tools.find)().ok_or_else(|| {
+    let (code, printed) = follow(&mut child, &output, cancel, tools.install_timeout, &mut |_| {})?;
+    // Whatever it said, what counts is whether a CLI that runs is there now.
+    (tools.find)().filter(|bin| cli::runs(bin, &tools.cwd)).ok_or_else(|| {
         let message = explain(&printed, "Cài Claude chưa xong. Hãy thử lại, hoặc xem mục \"Cách khác\".");
-        let tail = printed.lines().filter(|l| !l.trim().is_empty() && !l.contains("://")).next_back().unwrap_or_default();
-        failed(message, format!("install: {}", cli::short(tail)))
+        failed(message, format!("install: exit code {}", code.map_or("none".into(), |c| c.to_string())))
     })
 }
 
@@ -187,7 +186,7 @@ fn sign_in(
 ) -> Result<(), SetupError> {
     let mut command = cli::command(bin);
     command.args(["auth", "login"]).current_dir(&tools.cwd);
-    let (mut child, mut stdin, output) = start(command, false)?;
+    let (mut child, mut stdin, output) = start(command, false, false)?;
     let mut page_shown = false;
     let mut look = |printed: &str| {
         if !page_shown && let Some(page) = login_page(printed) {

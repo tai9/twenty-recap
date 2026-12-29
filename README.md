@@ -15,9 +15,11 @@ A personal app for macOS and Windows: press Record, hold the online meeting, pre
 4. Press **Bắt đầu ghi**. If your own voice is missing, open Settings > Privacy & security > Microphone and let
    desktop apps use it.
 
-Data is in `%APPDATA%\com.twentylabs.recap\`. When uninstalling, do **not** tick "delete application data": that
-removes every meeting. If something fails, send `%APPDATA%\com.twentylabs.recap\logs\app.log` (and `app.log.1`);
-it holds errors, not what was said.
+Data is in `%APPDATA%\com.twentylabs.recap\`; uninstalling the app keeps it. If something fails, send the logs:
+
+- `%APPDATA%\com.twentylabs.recap\logs\app.log` (and `app.log.1`): kinds of errors and their codes, not what was said.
+- `%APPDATA%\com.twentylabs.recap\logs\capture-last.log`: why the last recording that did not start failed.
+- `capture.log` in a meeting's folder: how that recording went.
 
 ## Claude Code
 

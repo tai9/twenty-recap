@@ -35,7 +35,7 @@ pub fn spawn_transcript(app: AppHandle, id: String, transcriber: Option<Transcri
         drop(counted);
         match claimed {
             Some(Ok(Some(cancel))) => run_claimed_recap(&app, &id, &cancel),
-            Some(Err(e)) => report!("after transcript: {e:#}"),
+            Some(Err(e)) => report("after transcript", e),
             _ => {}
         }
     });
@@ -51,7 +51,7 @@ fn finish_transcript(app: &AppHandle, id: &str, transcriber: Option<Transcriber>
     match finished {
         Err(e) if !has_text => Err(e.context("Không chép được lời")),
         Err(e) => {
-            report!("transcriber finish: {e:#}");
+            report("transcriber finish", e);
             Ok(true)
         }
         Ok(()) => Ok(has_text),
@@ -117,7 +117,7 @@ fn run_claimed_recap(app: &AppHandle, id: &str, cancel: &Cancel) {
     let stopped = state.finish(app, id);
     let failure = result.as_ref().err().map(|e| format!("{e:#}"));
     if let Some(e) = failure.as_ref().filter(|_| !stopped) {
-        report!("recap failed: {e}");
+        report("recap failed", e);
     }
     let (status, error) = recap_outcome(failure, stopped, had_recap);
     let saved = state.edit(app, id, |m| {
@@ -128,7 +128,7 @@ fn run_claimed_recap(app: &AppHandle, id: &str, cancel: &Cancel) {
         }
     });
     if let Err(e) = saved {
-        report!("save recap result: {e:#}");
+        report("save recap result", e);
     }
     let stop_note = (stopped && result.is_err()).then_some("Đã dừng theo yêu cầu");
     done(app, id, error.as_deref().or(stop_note));

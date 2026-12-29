@@ -10,14 +10,6 @@ const MAX_BYTES: u64 = 512 * 1024;
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 static WRITING: Mutex<()> = Mutex::new(());
 
-/// `report!` prints an error and, on Windows, keeps it in `<data>/logs/app.log`.
-macro_rules! report {
-    ($($arg:tt)*) => {
-        crate::applog::write(format_args!($($arg)*))
-    };
-}
-pub(crate) use report;
-
 pub fn init(data_dir: &Path) {
     if !cfg!(windows) || FILE.set(data_dir.join("logs/app.log")).is_err() {
         return;
@@ -27,21 +19,31 @@ pub fn init(data_dir: &Path) {
         // A formatted message may quote the text it failed on, so only fixed ones are kept.
         let message = panic.payload().downcast_ref::<&str>().copied().unwrap_or("(message left out)");
         let place = panic.location().map(ToString::to_string).unwrap_or_default();
-        write(format_args!("panic at {place}: {message}"));
+        note(&format!("panic at {place}: {message}"));
         previous(panic);
     }));
 }
 
-pub fn write(message: fmt::Arguments) {
-    let message = message.to_string();
-    let message = redact(&message);
+/// Prints an error in full. The file only gets its kind and codes: the words may be Claude's or the meeting's.
+pub fn report(what: &'static str, error: impl fmt::Display) {
+    let message = format!("{error:#}");
     // Not `eprintln!`, which panics when there is nowhere to print.
-    let _ = writeln!(std::io::stderr(), "{message}");
-    if let Some(file) = FILE.get() {
-        let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-        let _ = append(file, MAX_BYTES, &format!("{at} v{} {message}", env!("CARGO_PKG_VERSION")));
-    }
+    let _ = writeln!(std::io::stderr(), "{what}: {message}");
+    keep(&format!("{what}: {}", cause(&message)));
+}
+
+/// For a line made only of fixed words and numbers.
+pub fn note(line: &str) {
+    let _ = writeln!(std::io::stderr(), "{line}");
+    keep(line);
+}
+
+fn keep(line: &str) {
+    let Some(file) = FILE.get() else { return };
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let _ = append(file, MAX_BYTES, &format!("{at} v{} {}", env!("CARGO_PKG_VERSION"), hide_home(line, &home)));
 }
 
 /// Appends a line; a file that has grown past `max` bytes becomes `<name>.1` first.
@@ -57,10 +59,47 @@ fn append(path: &Path, max: u64, line: &str) -> std::io::Result<()> {
     writeln!(std::fs::OpenOptions::new().create(true).append(true).open(path)?, "{line}")
 }
 
-/// Cuts off what Claude answered, which some of its errors quote.
-fn redact(message: &str) -> &str {
-    const QUOTES: &str = "không ghi được recap.md";
-    message.find(QUOTES).map_or(message, |at| &message[..at + QUOTES.len()])
+/// What the file says about an error: a fixed kind and its codes, none of its words.
+fn cause(message: &str) -> String {
+    // Words of the app's own messages; the first that is in the message names it.
+    const KINDS: [(&str, &str); 14] = [
+        ("không ghi được recap.md", "no recap written"),
+        ("chưa đăng nhập", "signed out"),
+        ("hết hạn mức", "usage limit"),
+        ("Không kết nối", "network"),
+        ("quá tải", "overloaded"),
+        ("Claude báo lỗi", "claude error"),
+        ("Không tìm thấy Claude Code", "cli missing"),
+        ("Không chạy được Claude Code", "cli did not start"),
+        ("Không bắt đầu ghi", "capture start"),
+        ("mô hình", "speech model"),
+        ("khôi phục", "restore"),
+        ("Không mở được", "open"),
+        ("Không ghi được", "write"),
+        ("Không đọc được", "read"),
+    ];
+    let mut out = KINDS.iter().find(|(words, _)| message.contains(words)).map_or("other", |(_, kind)| kind).to_string();
+    let number = |text: &str| text.chars().take_while(char::is_ascii_digit).collect::<String>();
+    // HRESULTs.
+    for (at, _) in message.match_indices("0x") {
+        let digits: String = message[at + 2..].chars().take_while(char::is_ascii_hexdigit).collect();
+        if digits.len() == 8 {
+            out += &format!(" 0x{digits}");
+        }
+    }
+    for (before, label) in [("os error ", "os error"), ("(mã ", "code")] {
+        for (at, _) in message.match_indices(before) {
+            let code = number(&message[at + before.len()..]);
+            if !code.is_empty() {
+                out += &format!(" ({label} {code})");
+            }
+        }
+    }
+    out
+}
+
+fn hide_home(line: &str, home: &str) -> String {
+    if home.is_empty() { line.to_string() } else { line.replace(home, "~") }
 }
 
 #[cfg(test)]
@@ -83,9 +122,19 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_quoted_in_an_error_is_not_logged() {
-        let error = "Claude chạy xong nhưng không ghi được recap.md. Anh Khoa nói lương là 10 triệu";
-        assert_eq!(redact(error), "Claude chạy xong nhưng không ghi được recap.md");
-        assert_eq!(redact("Mất mạng"), "Mất mạng");
+    fn only_the_kind_and_the_codes_of_an_error_are_logged() {
+        let quoted = "Claude chạy xong nhưng không ghi được recap.md. Anh Khoa nói lương là 10 triệu";
+        assert_eq!(cause(quoted), "no recap written");
+        assert_eq!(cause("Claude báo lỗi. (bí mật của cuộc họp)"), "claude error");
+        assert_eq!(cause("Không bắt đầu ghi được: Lỗi mã hoá (0x80004005)"), "capture start 0x80004005");
+        assert_eq!(cause(r"Không ghi được C:\Users\Tai\x.json: Access is denied. (os error 5)"), "write (os error 5)");
+        assert_eq!(cause("Không mở được (mã 31)."), "open (code 31)");
+        assert_eq!(cause("lương của anh Khoa"), "other");
+    }
+
+    #[test]
+    fn the_user_folder_is_shortened() {
+        assert_eq!(hide_home(r"panic at C:\Users\Tài\app\x.rs", r"C:\Users\Tài"), r"panic at ~\app\x.rs");
+        assert_eq!(hide_home("nothing", ""), "nothing");
     }
 }
