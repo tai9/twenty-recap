@@ -34,7 +34,7 @@ fn setup(app: &mut tauri::App) -> anyhow::Result<()> {
     let store = Store::open(&data_dir)?;
     recap_lang::set(logic::ui_language(&store.settings()));
     // Before the window asks for the list. A broken meeting must not keep the app from opening.
-    let recovered = store.recover().unwrap_or_else(|e| {
+    let recovered = store.recover(recap_claude::put_back_recap).unwrap_or_else(|e| {
         report("recover", e);
         Vec::new()
     });
@@ -102,6 +102,7 @@ fn main() {
             commands::pick_save_folder,
             commands::reveal_saved,
             commands::run_recap,
+            commands::rewrite_recap,
             commands::send_chat,
             commands::cancel_claude,
             commands::answer_chat,

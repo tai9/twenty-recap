@@ -22,6 +22,8 @@ pub struct Run {
     pub tokens: Option<Tokens>,
     /// How many different ones were opened.
     pub screenshots: u32,
+    /// For the user: why this is not what was wished for.
+    pub note: Option<String>,
 }
 
 /// Follows the messages of the main thread.
@@ -69,7 +71,7 @@ impl Meter {
     /// `result` is the last line of the CLI. `record` is its own record of the session: only that tells the effort.
     pub fn finish(self, result: &Value, record: Option<&Path>) -> Run {
         let effort = record.zip(self.message.as_deref()).and_then(|(file, message)| effort(file, message));
-        Run { model: self.model, effort, tokens: tokens(&result["usage"]), screenshots: self.opened.len() as u32 }
+        Run { model: self.model, effort, tokens: tokens(&result["usage"]), screenshots: self.opened.len() as u32, note: None }
     }
 }
 

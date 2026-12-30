@@ -1,5 +1,5 @@
 //! The commands of src/api/index.ts. All run off the main thread; errors are text for the user, in the language of the UI.
-use crate::logic::{is_processing, open_with_fallback, ui_language};
+use crate::logic::{is_processing, open_with_fallback, recap_wish, ui_language};
 use crate::state::{self, lock};
 use crate::applog::report;
 use crate::{chat, export, files, import, jobs, languages, os, recording, setup, update, watch};
@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use recap_capture::{Display, Kind, Permission};
 use recap_claude::ClaudeState;
-use recap_core::model::{ChatStep, Meeting, MeetingDetail, Settings};
+use recap_core::model::{ChatModel, ChatStep, Meeting, MeetingDetail, RecapEffort, Settings};
 use recap_lang::{Lang, tr, trf};
 use serde::Serialize;
 use tauri::AppHandle;
@@ -215,7 +215,13 @@ pub async fn reveal_saved(app: AppHandle, id: String) -> Reply<()> {
 
 #[tauri::command]
 pub async fn run_recap(app: AppHandle, id: String) -> Reply<()> {
-    blocking(move || jobs::run_recap(&app, &id)).await
+    blocking(move || jobs::run_recap(&app, &id, None)).await
+}
+
+/// As `run_recap`, with this model and effort instead of the ones in the settings.
+#[tauri::command]
+pub async fn rewrite_recap(app: AppHandle, id: String, model: ChatModel, effort: RecapEffort) -> Reply<()> {
+    blocking(move || jobs::run_recap(&app, &id, Some(recap_wish(model, effort)))).await
 }
 
 #[tauri::command]

@@ -1,8 +1,9 @@
 //! Small rules of the shell that are worth testing on their own.
 use crate::applog::report;
 use anyhow::Context;
+use recap_claude::Wish;
 use recap_core::languages::{BUNDLED, Language};
-use recap_core::model::{ChatMode, ChatModel, ClaudeRun, Meeting, MeetingStatus, RecapRun, Settings, Tokens};
+use recap_core::model::{ChatMode, ChatModel, ClaudeRun, Meeting, MeetingStatus, RecapEffort, RecapRun, Settings, Tokens};
 use recap_core::store::Store;
 use recap_lang::{Lang, tr};
 use std::path::{Path, PathBuf};
@@ -86,6 +87,16 @@ pub fn model_alias(model: ChatModel) -> Option<&'static str> {
         ChatModel::Sonnet => Some("sonnet"),
         ChatModel::Haiku => Some("haiku"),
     }
+}
+
+pub fn recap_wish(model: ChatModel, effort: RecapEffort) -> Wish {
+    let effort = match effort {
+        RecapEffort::Default => None,
+        RecapEffort::Low => Some("low"),
+        RecapEffort::Medium => Some("medium"),
+        RecapEffort::High => Some("high"),
+    };
+    Wish { model: model_alias(model), effort }
 }
 
 /// The language of the UI: the user's choice, else the machine's.
@@ -178,7 +189,7 @@ mod tests {
 
     #[test]
     fn numbers_stay_with_the_recap_they_are_about() {
-        let run = |seconds| RecapRun { run: claude_run(seconds, Default::default()), screenshots: 0 };
+        let run = |seconds| RecapRun { run: claude_run(seconds, Default::default()), screenshots: 0, note: None };
         let (old, new) = (Some(run(10.0)), Some(run(20.0)));
         assert_eq!(recap_measured(old.clone(), new.clone(), true), new);
         // Stopped or failed: the old recap is back in its place, or it is not.

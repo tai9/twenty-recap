@@ -1,7 +1,7 @@
 //! One real run against the installed CLI (uses the plan's quota): a recap, a question and an edit.
 //! `cargo run -p recap-claude --example try [en|vi] [meeting-dir]`; English unless told otherwise. Without a folder a
 //! sample one is made and removed.
-use recap_claude::{Cancel, ClaudeState, Control, Event, Turn, chat, recap, state};
+use recap_claude::{Cancel, ClaudeState, Control, Event, Turn, Wish, chat, recap, state};
 use recap_lang::Lang;
 use std::io::Write;
 use std::path::PathBuf;
@@ -96,7 +96,7 @@ fn main() -> anyhow::Result<()> {
 
         println!("\n=== recap");
         let start = Instant::now();
-        recap(&dir, language, None, false, glossary, &cancel, &mut stream)?;
+        recap(&dir, language, None, false, glossary, Wish::default(), &cancel, &mut stream)?;
         println!("\n--- {:.1?}\n{}", start.elapsed(), std::fs::read_to_string(dir.join("recap.md"))?);
 
         for question in questions {

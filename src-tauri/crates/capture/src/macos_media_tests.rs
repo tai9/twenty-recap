@@ -212,3 +212,15 @@ fn a_copy_of_a_locked_file_can_be_deleted_and_the_original_is_untouched() {
     assert!(before == (std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap()));
     run("chflags", "nouchg");
 }
+#[test]
+fn a_webm_or_mkv_is_named_whatever_it_is_called() {
+    let dir = Dir::new("ebml");
+    let error = |path: &Path| Media::open(path).unwrap_err().to_string();
+    let webm = dir.make("a.webm", &format!("{SLIDES} {TONE} -c:v libvpx -c:a libopus -shortest"));
+    let renamed = dir.0.join("renamed.mp4");
+    std::fs::copy(&webm, &renamed).unwrap();
+    for path in [webm, renamed, dir.make("b.mkv", &format!("{TONE} -c:a aac"))] {
+        let error = error(&path);
+        assert!(error.contains("WebM and MKV") && error.contains("Convert it to MP4"), "{error}");
+    }
+}

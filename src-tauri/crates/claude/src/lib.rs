@@ -14,9 +14,10 @@ pub use setup::{SetupError, SetupEvent};
 pub use chat::{Answer, Choice, Control, Event, Question, Request, Step, StepStatus, Turn};
 
 use anyhow::{Context, Result, anyhow, bail};
-use cli::RunError;
+use cli::{Refused, RunError};
 use recap_lang::{Lang, tr, trf};
 use std::fs;
+use std::io::Write;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -126,21 +127,102 @@ impl Cancel {
     }
 }
 
+/// The model and effort to write a recap with. None leaves it to Claude Code, and then nothing is passed on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wish {
+    /// An alias, such as "sonnet".
+    pub model: Option<&'static str>,
+    pub effort: Option<&'static str>,
+}
+
+impl Wish {
+    fn flags(&self) -> Vec<&'static str> {
+        let flag = |name, value: Option<&'static str>| value.map(|v| [name, v]);
+        [flag("--model", self.model), flag("--effort", self.effort)].into_iter().flatten().flatten().collect()
+    }
+
+    /// For a run that was refused with these flags and done without them.
+    fn refused(&self, why: Refused) -> String {
+        match (why, self.model) {
+            (Refused::Model, Some(model)) => {
+                let model = capitalized(model);
+                trf!(
+                    "Your Claude account cannot use {model} here, so Claude Code chose the model itself.",
+                    "Tài khoản Claude của bạn không dùng được {model} ở đây, nên Claude Code đã tự chọn mô hình."
+                )
+            }
+            (Refused::Effort, _) => tr!(
+                "This model does not offer the effort you chose, so Claude Code chose it itself.",
+                "Mô hình này không có mức suy nghĩ bạn chọn, nên Claude Code đã tự chọn."
+            )
+            .into(),
+            _ => tr!(
+                "Your version of Claude Code cannot be told which model or effort to use, so it chose itself. Update Claude Code to choose.",
+                "Phiên bản Claude Code của bạn chưa cho chọn mô hình hoặc mức suy nghĩ, nên nó đã tự chọn. Hãy cập nhật Claude Code để chọn được."
+            )
+            .into(),
+        }
+    }
+
+    /// For a run that was accepted and still turned out differently.
+    fn unmet(&self, run: &Run, effort_ignored: bool) -> Option<String> {
+        // Other providers have names of their own for the models.
+        let model = run.model.as_deref().filter(|m| m.starts_with("claude-"));
+        if self.model.zip(model).is_some_and(|(wish, model)| !model.contains(wish)) {
+            return Some(tr!("Claude Code used another model than the one you chose.", "Claude Code đã dùng mô hình khác với mô hình bạn chọn.").into());
+        }
+        let other = self.effort.zip(run.effort.as_deref()).is_some_and(|(wish, effort)| wish != effort);
+        (effort_ignored || other).then(|| tr!("Claude Code used another effort than the one you chose.", "Claude Code đã dùng mức suy nghĩ khác với mức bạn chọn.").into())
+    }
+}
+
+fn capitalized(word: &str) -> String {
+    word[..1].to_uppercase() + &word[1..]
+}
+
 /// Blocking. Reads transcript.md and shots/, writes recap.md in the meeting's language: `language`, or the one named by
 /// `other` when it is neither of the two. `on_text` gets streamed text.
 /// Starts a new Claude session and remembers its id in the folder for `chat`. `imported`: the meeting comes from a file.
-pub fn recap(dir: &Path, language: Lang, other: Option<&str>, imported: bool, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<Run> {
+/// When `wish` is refused, Claude Code writes the recap as it likes and the run has a note.
+/// The recap from before is back when this fails. If the app dies meanwhile, `put_back_recap` does it.
+#[allow(clippy::too_many_arguments)]
+pub fn recap(
+    dir: &Path,
+    language: Lang,
+    other: Option<&str>,
+    imported: bool,
+    glossary: &str,
+    wish: Wish,
+    cancel: &Cancel,
+    on_text: &mut dyn FnMut(&str),
+) -> Result<Run> {
     if !dir.join("transcript.md").is_file() {
         bail!(tr!("This meeting has no transcript.md yet.", "Buổi họp này chưa có transcript.md."));
     }
     let path = dir.join("recap.md");
     let before = snapshot(&path);
-    let session = new_session_id();
+    match &before {
+        Some((_, old)) => keep_recap(dir, old).context(tr!("Could not keep a copy of the earlier recap", "Không giữ được bản sao của biên bản cũ"))?,
+        None => drop_kept_recap(dir),
+    }
     let title = title(dir, language);
     let prompt = prompt::recap(&title, dir, language, other, imported, glossary);
     let guard = guard::Guard::recap(dir)?;
-    let id = format!("--session-id={session}");
-    let run = cli::run(dir, &[&id, "--name", &title], &prompt, cancel, on_text);
+    let mut write = |flags: &[&str]| {
+        let session = new_session_id();
+        let id = format!("--session-id={session}");
+        let run = cli::run(dir, &[&[id.as_str(), "--name", title.as_str()], flags].concat(), &prompt, cancel, on_text);
+        (session, run)
+    };
+    let flags = wish.flags();
+    let (mut session, mut run) = write(&flags);
+    let mut note = None;
+    if let Err(RunError::Failed { refused: Some(why), .. }) = run
+        && !flags.is_empty()
+    {
+        note = Some(wish.refused(why));
+        (session, run) = write(&[]);
+    }
     // Whatever the outcome, and before anything of ours is saved. A failure is reported once the old recap is safe.
     let restored = guard.restore();
     let after = snapshot(&path);
@@ -148,8 +230,12 @@ pub fn recap(dir: &Path, language: Lang, other: Option<&str>, imported: bool, gl
 
     let failure = match run {
         Ok(done) if written => {
+            drop_kept_recap(dir);
             restored?;
-            return keep_session(dir, &session, done).map(|(_, run)| run);
+            let ignored = done.effort_ignored;
+            let (_, mut run) = keep_session(dir, &session, done)?;
+            run.note = note.or_else(|| wish.unmet(&run, ignored));
+            return Ok(run);
         }
         Ok(done) => anyhow!(trf!(
             "Claude finished but did not write recap.md. {}",
@@ -159,13 +245,44 @@ pub fn recap(dir: &Path, language: Lang, other: Option<&str>, imported: bool, gl
         Err(error) => error.into_user_error(),
     };
     // A half-finished rewrite must not replace the recap the user already had.
-    if let Some((_, old)) = before
-        && after.is_none_or(|(_, new)| new != old)
-    {
-        fs::write(&path, old).context(tr!("Could not restore the earlier recap", "Không khôi phục được biên bản cũ"))?;
+    if let Some((_, old)) = before {
+        if after.is_none_or(|(_, new)| new != old) {
+            fs::write(&path, old).context(tr!("Could not restore the earlier recap", "Không khôi phục được biên bản cũ"))?;
+        }
+        drop_kept_recap(dir);
     }
     restored?;
     Err(failure)
+}
+
+/// `<data>/previous/<meeting>.md`: the recap that is being replaced, where Claude cannot write.
+fn kept_recap(dir: &Path) -> Option<PathBuf> {
+    let mut name = dir.file_name()?.to_os_string();
+    name.push(".md");
+    Some(dir.parent()?.parent()?.join("previous").join(name))
+}
+
+fn keep_recap(dir: &Path, text: &[u8]) -> Result<()> {
+    let kept = kept_recap(dir).context("meeting folder")?;
+    fs::create_dir_all(kept.parent().context("meeting folder")?)?;
+    // Whole or not at all: a half copy must never be put back.
+    let part = kept.with_extension("part");
+    let mut file = fs::File::create(&part)?;
+    file.write_all(text)?;
+    file.sync_all()?;
+    drop(file);
+    Ok(fs::rename(part, kept)?)
+}
+
+fn drop_kept_recap(dir: &Path) {
+    if let Some(kept) = kept_recap(dir) {
+        let _ = fs::remove_file(kept);
+    }
+}
+
+/// After a run that the app did not live to see the end of: the recap from before it is back. False when there was none.
+pub fn put_back_recap(dir: &Path) -> bool {
+    kept_recap(dir).is_some_and(|kept| fs::rename(kept, dir.join("recap.md")).is_ok())
 }
 
 /// Blocking: one chat turn, continuing the meeting's session. Returns the answer and what it took. Text, tool steps and requests
@@ -261,6 +378,7 @@ fn traces_in(dir: &Path, config: Option<&Path>) -> Vec<PathBuf> {
     if let Some(config) = config {
         found.push(project(dir, config));
     }
+    found.extend(kept_recap(dir));
     found.retain(|p| fs::symlink_metadata(p).is_ok());
     found
 }

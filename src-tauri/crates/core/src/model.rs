@@ -1,6 +1,7 @@
 //! Types shared with the UI. Keep in sync with src/api/types.ts.
 use crate::languages;
 use recap_lang::Lang;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +101,8 @@ pub struct RecapRun {
     pub run: ClaudeRun,
     /// How many different ones Claude opened.
     pub screenshots: u32,
+    /// Why it was not written the way the user chose. In the language of the UI at that time.
+    pub note: Option<String>,
 }
 
 /// Seconds.
@@ -196,6 +199,17 @@ pub enum ChatModel {
     Haiku,
 }
 
+/// How hard the model thinks about a recap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecapEffort {
+    #[default]
+    Default,
+    Low,
+    Medium,
+    High,
+}
+
 /// Ask: approve everything that changes something. Edits: files in the meeting folder are free. Auto: Claude Code's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -229,6 +243,11 @@ pub struct Settings {
     /// The last choices made in the chat.
     pub chat_model: ChatModel,
     pub chat_mode: ChatMode,
+    /// For every new recap. Default leaves it to Claude Code.
+    #[serde(deserialize_with = "or_default")]
+    pub recap_model: ChatModel,
+    #[serde(deserialize_with = "or_default")]
+    pub recap_effort: RecapEffort,
     /// Every recording is also copied here. None until the user picks a folder.
     pub save_folder: Option<String>,
     /// The language of the UI. None follows the machine.
@@ -241,6 +260,11 @@ pub struct Settings {
     pub ask_language: bool,
     /// Whether the app looks for a new version by itself.
     pub auto_update: bool,
+}
+
+/// A choice this version does not know, such as one of a later version, counts as not made.
+fn or_default<'de, D: Deserializer<'de>, T: Default + DeserializeOwned>(value: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(value)?).unwrap_or_default())
 }
 
 /// A language this version does not know, such as one of a later version, counts as not chosen.
@@ -260,6 +284,8 @@ impl Default for Settings {
             video_retention_days: 14,
             chat_model: ChatModel::default(),
             chat_mode: ChatMode::default(),
+            recap_model: ChatModel::default(),
+            recap_effort: RecapEffort::default(),
             save_folder: None,
             language: None,
             meeting_language: None,

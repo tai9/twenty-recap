@@ -250,8 +250,9 @@ impl Store {
 
     /// After a crash: meetings left in Recording/Transcribing get their transcript finalized; anything unfinished
     /// becomes RecapFailed with an explanation. Returns the changed meetings.
+    /// `put_back`: returns the recap that an interrupted run was replacing to a meeting's folder, and whether there was one.
     /// A half-done import is removed instead: the user still has the file, and a part of it must not pass for the whole.
-    pub fn recover(&self) -> Result<Vec<Meeting>> {
+    pub fn recover(&self, put_back: impl Fn(&Path) -> bool) -> Result<Vec<Meeting>> {
         let mut changed = Vec::new();
         for mut m in self.list()? {
             if m.imported_at.is_some() && m.status == MeetingStatus::Transcribing && fs::remove_dir_all(self.dir(&m.id)?).is_ok() {
@@ -273,8 +274,10 @@ impl Store {
                 MeetingStatus::Ready | MeetingStatus::RecapFailed => continue,
             };
             if m.status == MeetingStatus::Recapping {
-                // Nobody knows whether the recap there is still the one they are about.
-                m.measured.recap = None;
+                // Else nobody knows whether the recap there is still the one the numbers are about.
+                if !put_back(&self.dir(&m.id)?) {
+                    m.measured.recap = None;
+                }
             } else {
                 if let Err(e) = self.finalize_transcript(&m.id) {
                     error = trf!(
@@ -693,7 +696,7 @@ mod tests {
             s.append_segment(&m.id, &seg(Speaker::Me, 40.0, "còn đây")).unwrap();
             made.push(m.id);
         }
-        let changed = s.recover().unwrap();
+        let changed = s.recover(|_| false).unwrap();
         assert_eq!(changed.len(), 3);
         for (i, id) in made[..3].iter().enumerate() {
             let m = s.get(id).unwrap();
@@ -709,7 +712,7 @@ mod tests {
     fn recap_run() -> RecapRun {
         let tokens = Tokens { input: 8, cache_read: 33_401, cache_write: 9_010, output: 1_352 };
         let run = ClaudeRun { seconds: 41.5, model: Some("claude-opus-5-6".into()), effort: None, tokens: Some(tokens) };
-        RecapRun { run, screenshots: 3 }
+        RecapRun { run, screenshots: 3, note: None }
     }
 
     #[test]
@@ -733,7 +736,7 @@ mod tests {
         assert_eq!(json["measurements"], serde_json::json!({
             "transcriptSec": 12.3,
             "recap": {
-                "seconds": 41.5, "model": "claude-opus-5-6", "effort": null, "screenshots": 3,
+                "seconds": 41.5, "model": "claude-opus-5-6", "effort": null, "screenshots": 3, "note": null,
                 "tokens": { "input": 8, "cacheRead": 33401, "cacheWrite": 9010, "output": 1352 }
             },
             "speaking": { "me": 2.0, "others": 4.0 },
@@ -748,7 +751,10 @@ mod tests {
         let (_t, s) = store("measured-crash");
         let made = |status| s.create_with(speech("en"), |m| (m.status, m.measured) = (status, Measured { transcript_sec: Some(3.0), recap: Some(recap_run()) })).unwrap().id;
         let (cut, whole) = (made(MeetingStatus::Recapping), made(MeetingStatus::Ready));
-        s.recover().unwrap();
+        let back = made(MeetingStatus::Recapping);
+        let folder = s.dir(&back).unwrap();
+        s.recover(|dir| dir == folder).unwrap();
+        assert_eq!(s.get(&back).unwrap().measured.recap, Some(recap_run()), "the earlier recap is there again");
         assert_eq!(s.get(&cut).unwrap().measured, Measured { transcript_sec: Some(3.0), recap: None });
         assert_eq!(s.get(&whole).unwrap().measured.recap, Some(recap_run()));
     }
@@ -775,7 +781,7 @@ mod tests {
         let import = |status| s.create_with(speech("en"), |m| (m.status, m.imported_at) = (status, Some(Local::now().to_rfc3339()))).unwrap().id;
         let (half, recapping) = (import(MeetingStatus::Transcribing), import(MeetingStatus::Recapping));
         s.append_segment(&half, &seg(Speaker::Unknown, 1.0, "Hello.")).unwrap();
-        let changed: Vec<_> = s.recover().unwrap().into_iter().map(|m| m.id).collect();
+        let changed: Vec<_> = s.recover(|_| false).unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(changed, [recapping.clone()]);
         assert!(!s.dir(&half).unwrap().exists());
         assert_eq!(s.get(&recapping).unwrap().status, MeetingStatus::RecapFailed);
@@ -840,6 +846,11 @@ mod compatibility {
         let settings = store.settings();
         assert_eq!((settings.video_retention_days, settings.chat_model, settings.chat_mode), (3, ChatModel::Default, ChatMode::Edits));
         assert_eq!((settings.language, settings.meeting_language, settings.ask_language), (None, None, true));
+        assert_eq!((settings.recap_model, settings.recap_effort), (ChatModel::Default, RecapEffort::Default));
+        let later = r#"{"glossary":"x","recapModel":"nova","recapEffort":"high"}"#;
+        fs::write(root.join("settings.json"), later).unwrap();
+        let settings = store.read_settings().unwrap();
+        assert_eq!((settings.glossary.as_str(), settings.recap_model, settings.recap_effort), ("x", ChatModel::Default, RecapEffort::High));
         fs::remove_dir_all(root).unwrap();
     }
 

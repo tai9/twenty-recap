@@ -1,11 +1,11 @@
 //! Background work after a recording: finishing the transcript, and Claude runs (recap and chat).
 use crate::applog::report;
 use crate::export;
-use crate::logic::{claude_run, is_processing, recap_language, recap_measured, recap_outcome};
+use crate::logic::{claude_run, is_processing, recap_language, recap_measured, recap_outcome, recap_wish};
 use crate::state::{self, emit, lock};
 use crate::stopwatch::Stopwatch;
 use anyhow::{Context, Result, bail};
-use recap_claude::Cancel;
+use recap_claude::{Cancel, Wish};
 use recap_core::asr::Transcriber;
 use recap_core::languages;
 use recap_core::model::{MeetingStatus, RecapRun};
@@ -47,7 +47,7 @@ pub fn spawn_transcript(app: AppHandle, id: String, transcriber: Option<Transcri
         };
         drop(counted);
         match claimed {
-            Some(Ok(Some(cancel))) => run_claimed_recap(&app, &id, &cancel),
+            Some(Ok(Some(cancel))) => run_claimed_recap(&app, &id, None, &cancel),
             Some(Err(e)) => report("after transcript", e),
             _ => {}
         }
@@ -101,8 +101,8 @@ fn begin_recap(app: &AppHandle, id: &str) -> Result<Option<Cancel>> {
     Ok(Some(cancel))
 }
 
-/// Writes the recap again from the transcript. Returns once it has started.
-pub fn run_recap(app: &AppHandle, id: &str) -> Result<()> {
+/// Writes the recap again from the transcript, with `wish` or what the settings say. Returns once it has started.
+pub fn run_recap(app: &AppHandle, id: &str, wish: Option<Wish>) -> Result<()> {
     let state = state::get(app);
     let detail = state.store.detail(id, false).context(tr!("Could not read this meeting", "Không đọc được buổi họp"))?;
     if is_processing(detail.meeting.status) && detail.meeting.status != MeetingStatus::Recapping {
@@ -114,7 +114,7 @@ pub fn run_recap(app: &AppHandle, id: &str) -> Result<()> {
     if let Some(cancel) = begin_recap(app, id)? {
         let (app, id) = (app.clone(), id.to_string());
         thread::spawn(move || {
-            run_claimed_recap(&app, &id, &cancel);
+            run_claimed_recap(&app, &id, wish, &cancel);
             export::complete(&app, &id);
         });
     }
@@ -129,9 +129,10 @@ fn done(app: &AppHandle, id: &str, error: Option<&str>) {
     emit(app, "claude:done", json!({ "meetingId": id, "kind": "recap", "error": error }));
 }
 
-fn run_claimed_recap(app: &AppHandle, id: &str, cancel: &Cancel) {
+fn run_claimed_recap(app: &AppHandle, id: &str, wish: Option<Wish>, cancel: &Cancel) {
     let state = state::get(app);
-    let glossary = state.store.settings().glossary;
+    let settings = state.store.settings();
+    let wish = wish.unwrap_or_else(|| recap_wish(settings.recap_model, settings.recap_effort));
     let dir = state.store.dir(id);
     let read = || state.store.dir(id).ok().and_then(|d| std::fs::read(d.join("recap.md")).ok());
     let before = read();
@@ -140,9 +141,9 @@ fn run_claimed_recap(app: &AppHandle, id: &str, cancel: &Cancel) {
         let meeting = state.store.get(id)?;
         let language = languages::find(&meeting.language)?;
         let (nearest, other) = recap_language(language);
-        let run = recap_claude::recap(&dir, nearest, other.as_deref(), meeting.imported_at.is_some(), &glossary, cancel, &mut |text| delta(app, id, text))?;
-        let screenshots = run.screenshots;
-        Ok((dir, RecapRun { run: claude_run(watch.seconds(), run), screenshots }))
+        let run = recap_claude::recap(&dir, nearest, other.as_deref(), meeting.imported_at.is_some(), &settings.glossary, wish, cancel, &mut |text| delta(app, id, text))?;
+        let (screenshots, note) = (run.screenshots, run.note.clone());
+        Ok((dir, RecapRun { run: claude_run(watch.seconds(), run), screenshots, note }))
     });
     let rewritten = read() != before;
     let stopped = state.finish(app, id);

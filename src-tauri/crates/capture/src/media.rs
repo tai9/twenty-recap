@@ -35,6 +35,21 @@ pub struct Media {
     pub plays: bool,
 }
 
+/// WebM or MKV, whatever the file is called: both start like this.
+#[cfg(target_os = "macos")]
+fn is_matroska(path: &Path) -> bool {
+    let mut start = [0; 4];
+    File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && start == [0x1a, 0x45, 0xdf, 0xa3]
+}
+
+#[cfg(target_os = "macos")]
+fn no_matroska() -> anyhow::Error {
+    anyhow::anyhow!(tr!(
+        "WebM and MKV files cannot be opened on a Mac. Convert it to MP4 first, then import that file. MP4, MOV, M4A, MP3 and WAV work.",
+        "Máy Mac không mở được tệp WebM và MKV. Hãy đổi sang MP4 trước rồi nhập tệp đó. Các loại dùng được: MP4, MOV, M4A, MP3, WAV."
+    ))
+}
+
 impl Media {
     /// Fails with what to tell the user when there is nothing to transcribe in it.
     pub fn open(path: &Path) -> Result<Media> {
@@ -50,7 +65,10 @@ impl Media {
         }
         // The decoders do not say so when the user may not read it.
         File::open(path).context(tr!("Could not read the file", "Không đọc được tệp"))?;
-        let Info { video, duration, plays } = platform::info(path)?;
+        let info = platform::info(path);
+        #[cfg(target_os = "macos")]
+        let info = info.map_err(|e| if is_matroska(path) { no_matroska() } else { e });
+        let Info { video, duration, plays } = info?;
         Ok(Media { path: path.to_path_buf(), bytes: meta.len(), video, duration, plays })
     }
 
