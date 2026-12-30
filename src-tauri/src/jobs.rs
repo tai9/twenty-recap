@@ -1,5 +1,6 @@
 //! Background work after a recording: finishing the transcript, and Claude runs (recap and chat).
 use crate::applog::report;
+use crate::export;
 use crate::logic::{is_processing, recap_outcome};
 use crate::state::{self, emit, lock};
 use anyhow::{Context, Result, bail};
@@ -10,8 +11,15 @@ use serde_json::json;
 use std::thread;
 use tauri::AppHandle;
 
-/// Lowers the count even if the job panics: quitting waits for it.
-struct Counted(AppHandle);
+/// Work that quitting waits for. Lowers the count even if the job panics.
+pub struct Counted(AppHandle);
+
+impl Counted {
+    pub fn new(app: &AppHandle) -> Self {
+        *lock(&state::get(app).transcribing) += 1;
+        Counted(app.clone())
+    }
+}
 
 impl Drop for Counted {
     fn drop(&mut self) {
@@ -38,6 +46,7 @@ pub fn spawn_transcript(app: AppHandle, id: String, transcriber: Option<Transcri
             Some(Err(e)) => report("after transcript", e),
             _ => {}
         }
+        export::complete(&app, &id);
     });
 }
 
@@ -92,7 +101,10 @@ pub fn run_recap(app: &AppHandle, id: &str) -> Result<()> {
     }
     if let Some(cancel) = begin_recap(app, id)? {
         let (app, id) = (app.clone(), id.to_string());
-        thread::spawn(move || run_claimed_recap(&app, &id, &cancel));
+        thread::spawn(move || {
+            run_claimed_recap(&app, &id, &cancel);
+            export::complete(&app, &id);
+        });
     }
     Ok(())
 }

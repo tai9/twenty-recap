@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { api, type AppStatus, type MeetingDetail } from "../../api";
+import { api, type AppStatus, type MeetingDetail, type SavedCopy } from "../../api";
 import { Icon } from "../../components/Icon";
 import { Transcript } from "../../components/Transcript";
 import { Button, Confirm, ErrorNote, Message, Skeleton } from "../../components/ui";
@@ -29,6 +29,8 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
   const [removing, setRemoving] = useState(false);
   const [chatWidth, setChatWidth] = useChatWidth();
   const [renaming, setRenaming] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [hiddenCopy, setHiddenCopy] = useState<string | null>(null);
   const [showNotice, setShowNotice] = useState(true);
   const { copied, copy } = useCopy(onError);
 
@@ -72,6 +74,15 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
     );
   }
 
+  const save = () => {
+    setSaving(true);
+    void attempt(async () => {
+      if (!(await api.saveMeeting(id))) return;
+      setHiddenCopy(null);
+      await state.refetch();
+    }).finally(() => setSaving(false));
+  };
+  const { saved } = detail;
   const settled = detail.status === "ready" || detail.status === "recap_failed";
   return (
     <main className="meeting-split" style={chatWidth === null ? undefined : ({ "--chat-w": `${chatWidth}px` } as CSSProperties)}>
@@ -84,6 +95,9 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
               <Icon name={copied ? "check" : "copy"} size={16} />{copied ? t.common.copied : t.common.copy}
             </Button>
           )}
+          <Button look="bare" title={t.meeting.saveHint} disabled={saving || detail.status === "recording"} onClick={save}>
+            <Icon name="folder" size={16} />{saving ? t.meeting.saving : t.meeting.save}
+          </Button>
           <MoreMenu
             items={[
               { label: t.meeting.rename, run: () => setRenaming(true) },
@@ -111,6 +125,9 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
           </div>
           {notice && showNotice && <ErrorNote title={t.recording.interrupted} message={notice} onClose={() => setShowNotice(false)} />}
           {state.error && <ErrorNote message={state.error} onRetry={() => void state.refetch()} />}
+          {saved && saved.path !== hiddenCopy && (
+            <SavedNote saved={saved} onOpen={() => void attempt(() => api.revealSaved(id))} onClose={() => setHiddenCopy(saved.path)} />
+          )}
           {asking === "rewrite" && (
             <Confirm title={t.meeting.rewriteAsk} body={t.meeting.rewriteBody} confirm={t.meeting.rewriteConfirm} onCancel={() => setAsking(null)}
               onConfirm={() => { setAsking(null); openTab("recap"); void attempt(state.runRecap); }} />
@@ -137,6 +154,28 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
       <ChatPanel detail={detail} state={state} claude={claude} onJump={jump} onError={onError} onResize={setChatWidth} />
     </main>
   );
+}
+
+function SavedNote({ saved, onOpen, onClose }: { saved: SavedCopy; onOpen: () => void; onClose: () => void }) {
+  if (saved.error) return <ErrorNote title={t.meeting.savedIncomplete} message={saved.error} onClose={onClose} />;
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-side p-3">
+      <Icon name="check" />
+      <div className="min-w-48 flex-1">
+        <p className="font-medium break-words" title={saved.path}>{t.meeting.savedTo(folderAbove(saved.path))}</p>
+        {saved.pending && <p className="text-ink-2">{t.meeting.savedPending}</p>}
+      </div>
+      <div className="flex gap-1">
+        <Button onClick={onOpen}>{t.meeting.reveal}</Button>
+        <Button look="bare" className="h-9" aria-label={t.common.close} onClick={onClose}><Icon name="close" size={16} /></Button>
+      </div>
+    </div>
+  );
+}
+
+/** The name of the folder the user picked, on either system. */
+function folderAbove(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).at(-2) ?? path;
 }
 
 function TranscriptTab({ detail, focusAt, onJump }: { detail: MeetingDetail; focusAt: number | null; onJump: (s: number) => void }) {

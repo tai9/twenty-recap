@@ -1,7 +1,7 @@
 /**
  * Fake backend for `pnpm dev` in a plain browser. Pick a case with ?scenario=
  * In the chat: "excel" asks to run a command and makes a file, "email" asks a question, "sửa" edits the recap.
- * empty | no-permission | no-mic | no-claude | logged-out | setup-error | failed | low-disk | load-error
+ * empty | no-permission | no-mic | no-claude | logged-out | setup-error | failed | low-disk | load-error | save-error
  * Connecting Claude succeeds by itself after a few seconds; the code "sai" is refused.
  */
 import type {
@@ -130,7 +130,7 @@ function makeMeeting(id: string, title: string, startedAt: string, durationSec: 
     status: "ready", error: null, hasVideo: true,
     segments: toSegments(LINES), recap: RECAP, chat: [], shots: SHOTS,
     videoPath: "mock/video.mp4", busy: false,
-    chatRequests: [], chatSteps: [], chatText: "",
+    chatRequests: [], chatSteps: [], chatText: "", saved: null,
     ...extra,
   };
 }
@@ -438,6 +438,20 @@ export function createMockApi(): Api {
       store.delete(id);
     },
     revealMeeting: async () => {
+      throw "Chỉ mở được thư mục trong app thật.";
+    },
+
+    saveMeeting: async (id) => {
+      await wait(900);
+      if (scenario === "save-error") throw "Không chép được video.mp4 vào thư mục đã chọn: ổ đĩa đầy";
+      const meeting = find(id);
+      const pending = meeting.status === "transcribing" || meeting.status === "recapping";
+      const path = `/Users/demo/Documents/Cuộc họp/2026-12-30 09-32 ${meeting.title.replace(/[:/]/g, "_")}`;
+      update(meeting, { saved: { path, pending, error: null } });
+      if (pending) void wait(6000).then(() => update(meeting, { saved: { path, pending: false, error: null } }));
+      return true;
+    },
+    revealSaved: async () => {
       throw "Chỉ mở được thư mục trong app thật.";
     },
 

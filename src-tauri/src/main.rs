@@ -4,6 +4,7 @@
 mod applog;
 mod chat;
 mod commands;
+mod export;
 mod files;
 mod jobs;
 mod logic;
@@ -83,6 +84,8 @@ fn main() {
             commands::rename_meeting,
             commands::delete_meeting,
             commands::reveal_meeting,
+            commands::save_meeting,
+            commands::reveal_saved,
             commands::run_recap,
             commands::send_chat,
             commands::cancel_claude,

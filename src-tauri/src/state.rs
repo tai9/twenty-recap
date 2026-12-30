@@ -20,7 +20,7 @@ pub struct App {
     pub recording: Mutex<Slot>,
     /// Signalled whenever `recording` or `transcribing` changes.
     pub changed: Condvar,
-    /// Meetings whose transcript is still being finished in the background.
+    /// Transcripts being finished and copies being made in the background: quitting waits for them.
     pub transcribing: Mutex<usize>,
     /// One Claude run per meeting.
     claude: Mutex<HashMap<String, Run>>,
@@ -30,6 +30,8 @@ pub struct App {
     pub allowed: Mutex<HashMap<String, Arc<Mutex<HashSet<String>>>>>,
     /// Titles typed while Claude was running: putting the app's files back after the run would lose them.
     renames: Mutex<HashMap<String, String>>,
+    /// Copies saved to a folder of the user's choice.
+    pub saves: Mutex<HashMap<String, crate::export::Saved>>,
     /// Installing and signing in to Claude Code.
     pub setup: Mutex<crate::setup::Setup>,
     /// The meeting last opened and what its recap.md held.
@@ -70,6 +72,7 @@ impl App {
             allowed: Mutex::default(),
             renames: Mutex::default(),
             watched: Mutex::default(),
+            saves: Mutex::default(),
             setup: Mutex::default(),
             edits: Mutex::default(),
         }

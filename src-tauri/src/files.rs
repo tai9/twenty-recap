@@ -78,7 +78,7 @@ fn has_stream(path: &str) -> bool {
 }
 
 /// A file name Windows accepts as it is, and that stays one plain file.
-fn windows_name(name: &str) -> String {
+pub fn windows_name(name: &str) -> String {
     let safe: String = name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
     let safe = safe.trim_end_matches(['.', ' ']);
     let stem = safe.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();

@@ -67,7 +67,8 @@ undone.
 Everything is in `~/Library/Application Support/com.twentylabs.recap/` (on Windows
 `%APPDATA%\com.twentylabs.recap\`): `settings.json` and one folder per meeting in
 `meetings/` (video, transcript, recap, chat, screenshots, attachments and files Claude made), plus `sessions/`. Old videos are removed after the retention period set in
-the app (14 days by default). Deleted and discarded meetings go to the Trash (the Recycle Bin).
+the app (14 days by default). **Lưu vào…** in a meeting copies its video, transcript, recap, screenshots and files to a
+folder you pick; those copies are never removed by the app. Deleted and discarded meetings go to the Trash (the Recycle Bin).
 
 The transcript is made on this computer. For the recap and the chat, Claude Code reads the meeting files and sends them to
 Anthropic.
