@@ -8,17 +8,20 @@ use recap_lang::{Lang, tr, trf};
 use serde::Serialize;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::AppHandle;
-use tauri_plugin_updater::{Error, Update, UpdaterExt};
+use tauri::{AppHandle, Runtime};
+use tauri_plugin_updater::{Error, Update, UpdaterBuilder, UpdaterExt};
 
 const DOWNLOAD_PAGE: &str = "https://github.com/tai9/twenty-recap/releases/latest";
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// How long the server may send nothing.
+const STALL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -96,7 +99,12 @@ enum Next {
 impl Phase {
     /// Nothing is going on that a check would disturb, and nothing is waiting to be installed.
     fn may_check(&self) -> bool {
-        matches!(self, Phase::Idle | Phase::Available(_) | Phase::Failed { .. })
+        matches!(self, Phase::Idle | Phase::Available(_) | Phase::Failed { .. }) && !self.displaced()
+    }
+
+    /// There is no app in place to replace any more, and the message says where it is: it stays until the end.
+    fn displaced(&self) -> bool {
+        matches!(self, Phase::Failed { reason: Reason::Displaced(_), .. })
     }
 
     /// Takes in what a check found. `quiet`: nobody asked for it, so a failure is not shown.
@@ -115,6 +123,9 @@ impl Phase {
 
     /// Starts on a click; the phase says so at once, so that a second click does nothing.
     fn install(&mut self) -> Result<Next> {
+        if let Phase::Failed { step, reason: reason @ Reason::Displaced(_), .. } = &*self {
+            bail!(message(*step, reason));
+        }
         match std::mem::take(self) {
             Phase::Available(release) | Phase::Failed { release: Some(release), .. } => {
                 *self = Phase::Downloading { release, received: 0, total: None };
@@ -217,7 +228,8 @@ impl From<&Phase> for Shown {
                 step: *step,
                 reason: reason.name(),
                 message: message(*step, reason),
-                version: release.as_ref().map(|r| r.version.clone()),
+                // Without a version there is nothing to try again.
+                version: release.as_ref().filter(|_| !phase.displaced()).map(|r| r.version.clone()),
             },
         }
     }
@@ -241,6 +253,39 @@ struct Inner {
     update: Option<Update>,
     /// The downloaded and verified file, while the phase is `Ready` or `Installing`.
     file: Option<Vec<u8>>,
+}
+
+impl Inner {
+    /// Hands out the file, to one caller only: whoever comes later finds the phase changed.
+    fn begin_install(&mut self) -> Option<(Update, Vec<u8>)> {
+        let Phase::Ready(release) = &self.phase else { return None };
+        let release = release.clone();
+        match (self.update.clone(), self.file.take()) {
+            (Some(update), Some(file)) => {
+                self.phase = Phase::Installing(release);
+                Some((update, file))
+            }
+            _ => {
+                self.phase.fail(Step::Install, Reason::Other);
+                None
+            }
+        }
+    }
+}
+
+/// Runs `undo` when dropped, also by a panic, unless the work got done.
+struct Unless<F: FnOnce()>(Option<F>);
+impl<F: FnOnce()> Unless<F> {
+    fn done(mut self) {
+        self.0 = None;
+    }
+}
+impl<F: FnOnce()> Drop for Unless<F> {
+    fn drop(&mut self) {
+        if let Some(undo) = self.0.take() {
+            undo();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -301,6 +346,45 @@ fn failed(step: Step, error: &Error) -> Reason {
     reason
 }
 
+fn updater<R: Runtime>(app: &AppHandle<R>, stall: Duration) -> UpdaterBuilder {
+    app.updater_builder()
+        .configure_client(move |client| client.read_timeout(stall))
+        // Runs on Windows before the installer is started. The default hides the window and lets a second app start,
+        // and leaves it so when the installer is refused, by a virus scanner for one. When it does start, the process
+        // ends at once, and the lock that allows one running app only ends with it.
+        .on_before_exit(|| {})
+}
+
+/// What the running macOS calls itself: "15.1".
+#[cfg(target_os = "macos")]
+fn system_version() -> Option<String> {
+    let mut version = [0u8; 32];
+    let mut length = version.len();
+    // SAFETY: the buffer and its length belong together, and the name is nul terminated.
+    let result = unsafe {
+        libc::sysctlbyname(c"kern.osproductversion".as_ptr(), version.as_mut_ptr().cast(), &mut length, std::ptr::null_mut(), 0)
+    };
+    let text = std::ffi::CStr::from_bytes_until_nul(&version).ok()?.to_str().ok()?;
+    (result == 0).then(|| text.to_string())
+}
+
+/// latest.json names no lowest version of Windows.
+#[cfg(not(target_os = "macos"))]
+fn system_version() -> Option<String> {
+    None
+}
+
+/// Whether a release with this latest.json runs on this system. What cannot be read does not stand in the way.
+fn runs_on(system: Option<&str>, release: &serde_json::Value) -> bool {
+    let numbers = |version: &str| {
+        let mut parts = version.split('.').map(|n| n.parse::<u32>().ok()).collect::<Option<Vec<_>>>()?;
+        parts.resize(3, 0);
+        Some(parts)
+    };
+    let lowest = release.get("minimum_macos").and_then(|v| v.as_str()).and_then(numbers);
+    system.and_then(numbers).zip(lowest).is_none_or(|(system, lowest)| system >= lowest)
+}
+
 /// Asks the server. `quiet` checks run by themselves: they show nothing but a new version.
 pub async fn check(app: &AppHandle, quiet: bool) -> Info {
     let state = state::get(app);
@@ -319,7 +403,8 @@ pub async fn check(app: &AppHandle, quiet: bool) -> Info {
         show(app);
     }
     let _asking = state.updates.asking.lock().await;
-    let found = async { app.updater_builder().timeout(Duration::from_secs(30)).build()?.check().await }.await;
+    let found = async { updater(app, STALL).timeout(Duration::from_secs(30)).build()?.check().await }.await;
+    let found = found.map(|update| update.filter(|u| runs_on(system_version().as_deref(), &u.raw_json)));
     let found = found.map_err(|e| failed(Step::Check, &e));
     change(app, |inner| {
         if found.is_ok() {
@@ -350,36 +435,47 @@ pub async fn install(app: &AppHandle) -> Result<()> {
     if change(app, |inner| inner.phase.install())? == Next::Download && !download(app).await {
         return Ok(());
     }
+    let state = state::get(app);
+    let taken = lock(&state.updates.inner).begin_install();
+    let Some((update, file)) = taken else {
+        show(app);
+        return Ok(());
+    };
     // From here on nothing new can start, unless the installation fails.
-    if let Some(wait) = state::get(app).close_for_update() {
+    if let Some(wait) = state.close_for_update() {
+        change(app, |inner| {
+            inner.phase = Phase::Ready(Release::of(&update));
+            inner.file = Some(file);
+        });
         bail!(wait);
     }
-    let taken = change(app, |inner| {
-        let release = inner.phase.release().cloned().unwrap_or_default();
-        // Not there when a second click got here first.
-        let taken = inner.update.clone().zip(inner.file.take());
-        if taken.is_some() {
-            inner.phase = Phase::Installing(release);
-        }
-        taken
-    });
-    let Some((update, file)) = taken else { return Ok(()) };
+    let failure = Arc::new(Mutex::new(Reason::Other));
+    let attempt = {
+        let (app, failure) = (app.clone(), failure.clone());
+        Unless(Some(move || {
+            state::get(&app).reopen();
+            let reason = lock(&failure).clone();
+            change(&app, |inner| inner.phase.fail(Step::Install, reason));
+        }))
+    };
+    show(app);
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         // Lets the window say what is happening before it goes away.
         thread::sleep(Duration::from_millis(400));
+        let state = state::get(&app);
         // Work that ended just before leaves its last files in this time.
-        state::get(&app).wait_until_saved();
+        state.wait_until_saved();
         // On Windows the installer takes over here and this does not return.
         match update.install(file) {
             Ok(()) => {
-                state::get(&app).updates.installed.store(true, Ordering::SeqCst);
+                attempt.done();
+                state.updates.installed.store(true, Ordering::SeqCst);
                 app.exit(0);
             }
             Err(e) => {
-                let reason = failed(Step::Install, &e);
-                state::get(&app).reopen();
-                change(&app, |inner| inner.phase.fail(Step::Install, reason));
+                *lock(&failure) = failed(Step::Install, &e);
+                drop(attempt);
             }
         }
     })
@@ -608,6 +704,101 @@ mod tests {
         let lost = reason(Step::Install, &Error::PreviousAppNotRestored("/x/old.app".into()));
         assert_eq!(lost.name(), "other");
         assert!(message(Step::Install, &lost).contains("/x/old.app"));
+    }
+
+    #[test]
+    fn a_misplaced_app_keeps_its_message_and_offers_no_retry() {
+        let mut phase = Phase::Installing(release());
+        phase.fail(Step::Install, Reason::Displaced("/x/old.app".into()));
+        let before = phase.clone();
+        assert!(format!("{:#}", phase.install().unwrap_err()).contains("/x/old.app"));
+        assert!(!phase.may_check());
+        for quiet in [true, false] {
+            phase.checked(Ok(None), quiet);
+        }
+        assert_eq!(phase, before);
+        // The UI offers another try only for a version.
+        assert_eq!((&shown(&phase)["version"], &shown(&phase)["reason"]), (&Value::Null, &json!("other")));
+    }
+
+    #[test]
+    fn a_failed_or_crashed_installation_is_always_undone() {
+        let undone = AtomicBool::new(false);
+        let undo = || Unless(Some(|| undone.store(true, Ordering::SeqCst)));
+        let attempt = undo();
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _attempt = attempt;
+            panic!("in the installer");
+        }))
+        .is_err());
+        assert!(undone.swap(false, Ordering::SeqCst));
+        undo().done();
+        assert!(!undone.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn an_installation_begins_with_a_file_or_not_at_all() {
+        let mut inner = Inner { phase: Phase::Ready(release()), ..Inner::default() };
+        assert!(inner.begin_install().is_none());
+        assert_eq!(inner.phase, Phase::Failed { step: Step::Install, reason: Reason::Other, release: Some(release()) });
+        // Someone else is at it.
+        inner.phase = Phase::Installing(release());
+        assert!(inner.begin_install().is_none());
+        assert_eq!(inner.phase, Phase::Installing(release()));
+    }
+
+    #[test]
+    fn a_release_for_a_later_macos_is_not_offered() {
+        let release = |lowest: Value| json!({ "minimum_macos": lowest });
+        for (system, lowest, runs) in [("15.0", "15.0", true), ("15.1.2", "15.0", true), ("26.0", "15.4", true), ("15.6", "26.0", false), ("15.3.9", "15.4", false), ("15", "15.0", true)] {
+            assert_eq!(runs_on(Some(system), &release(json!(lowest))), runs, "{system} {lowest}");
+        }
+        for unclear in [json!({}), release(json!("soon")), release(json!(27))] {
+            assert!(runs_on(Some("15.0"), &unclear));
+        }
+        assert!(runs_on(None, &release(json!("99.0"))));
+        #[cfg(target_os = "macos")]
+        assert!(!runs_on(system_version().as_deref(), &release(json!("99.0"))));
+    }
+
+    /// A server that stops in the middle of the file the first time and sends all of it the second time.
+    #[test]
+    fn a_download_that_stalls_ends_and_can_be_tried_again() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.local_addr().unwrap());
+        let file = json!({ "url": format!("{address}/file"), "signature": "" });
+        let latest = json!({ "version": "99.0.0", "platforms": { "darwin-aarch64": file, "darwin-x86_64": file, "windows-x86_64": file } }).to_string();
+        thread::spawn(move || {
+            let mut open = Vec::new();
+            for connection in server.incoming() {
+                let mut connection = connection.unwrap();
+                let request = BufReader::new(&connection).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect::<Vec<_>>();
+                let head = |length| format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+                if request[0].contains("/file") {
+                    let sent = if open.is_empty() { 500 } else { 1000 };
+                    write!(connection, "{}{}", head(1000), "x".repeat(sent)).unwrap();
+                    open.push(connection);
+                } else {
+                    write!(connection, "{}{latest}", head(latest.len())).unwrap();
+                }
+            }
+        });
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        let config = json!({ "pubkey": "", "endpoints": [format!("{address}/latest.json")], "dangerousInsecureTransportProtocol": true });
+        context.config_mut().plugins.0.insert("updater".into(), config);
+        let app = tauri::test::mock_builder().plugin(tauri_plugin_updater::Builder::new().build()).build(context).unwrap();
+        let mut received = [0, 0];
+        let reasons = received.each_mut().map(|received| {
+            tauri::async_runtime::block_on(async {
+                let update = updater(app.handle(), Duration::from_millis(300)).build().unwrap().check().await.unwrap().unwrap();
+                reason(Step::Download, &update.download(|bytes, _| *received += bytes, || {}).await.unwrap_err())
+            })
+        });
+        assert_eq!(received, [500, 1000]);
+        // The second one arrived whole and was then refused for its empty signature.
+        assert_eq!(reasons[0], Reason::Offline);
+        assert_ne!(reasons[1], Reason::Offline);
     }
 
     #[test]

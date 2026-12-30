@@ -74,7 +74,8 @@ export function updateNotice(state: UpdateState | undefined, dismissed: string |
   if (!state || state.kind === "idle" || state.kind === "checking") return null;
   if (state.kind === "error" && state.step === "check") return null;
   const canWait = state.kind !== "downloading" && state.kind !== "installing";
-  return canWait && state.version === dismissed ? null : state;
+  // Without a version there is a message that must not go away: where the app was moved to.
+  return canWait && state.version !== null && state.version === dismissed ? null : state;
 }
 
 /** Percent of a download, in quarters: a screen reader says every change. */

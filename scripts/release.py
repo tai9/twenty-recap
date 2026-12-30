@@ -37,6 +37,37 @@ def fail(message):
     sys.exit(f"error: {message}")
 
 
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def git(*words):
+    return subprocess.run(["git", *words], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def published_commit():
+    """The commit to tag. Asks GitHub itself: what is known here of origin/main may be old."""
+    if changes := git("status", "--porcelain"):
+        fail(f"some files are not committed:\n{changes}")
+    commit = git("rev-parse", "HEAD")
+    if git("ls-remote", "origin", "refs/heads/main").split("\t")[0] != commit:
+        fail(f"{commit} is not what main is on GitHub: push it, or check out main")
+    return commit
+
+
+def check_build(file, commit):
+    """What the build scripts wrote down (record_build in signing.sh). Returns the SHA-256 of the program inside."""
+    record = file.with_name(file.name + ".build")
+    if not record.is_file():
+        fail(f"{record} is missing: build again")
+    source, program, whole = record.read_text().split()
+    if source != commit:
+        fail(f"{file.name} was built from {source}, not from {commit}: build again")
+    if whole != sha256(file.read_bytes()):
+        fail(f"{file.name} was changed after it was built")
+    return program
+
+
 def one_version():
     cargo = re.search(r'\[workspace\.package\]\s*version = "([^"]+)"', (ROOT / "src-tauri/Cargo.toml").read_text())
     versions = {
@@ -96,6 +127,20 @@ def check_mac(archive, version):
             fail("the Mac app is not notarized")
 
 
+def check_windows(setup, loose, program):
+    """`program`: what the build wrote down. Tauri marks the app inside the installer with a few bytes of its own, so
+    only the unpacked one is what people get; without 7-Zip the loose one of the same build has to do."""
+    if seven_zip := shutil.which("7zz") or shutil.which("7z"):
+        shipped = subprocess.run([seven_zip, "e", "-so", setup, "twenty-recap.exe"], capture_output=True).stdout
+        if not shipped.startswith(b"MZ"):
+            fail("there is no twenty-recap.exe in the Windows installer")
+        return check_source(shipped, "Windows")
+    print("7-Zip is not here (brew install sevenzip): checked the program the installer was made from", file=sys.stderr)
+    if sha256(loose.read_bytes()) != program:
+        fail("twenty-recap.exe is not the one the installer was made from: build again")
+    check_source(loose.read_bytes(), "Windows")
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -103,6 +148,7 @@ def main():
     if not notes or not notes_vi:
         fail("the notes are empty")
 
+    commit = published_commit()
     version = one_version()
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "src-tauri/target")).resolve()
     mac = target / "release/bundle"
@@ -117,11 +163,13 @@ def main():
     if missing := [str(file) for file in [*files.values(), *signatures.values()] if not file.is_file()]:
         fail("build these first:\n  " + "\n  ".join(missing))
 
+    programs = {name: check_build(file, commit) for name, file in files.items()}
     key = public_key()
     for name, signature in signatures.items():
         check_update(files[name], signature.read_text(), key, version)
     check_mac(files["TwentyRecap.app.tar.gz"], version)
-    check_source((target / "x86_64-pc-windows-msvc/release/twenty-recap.exe").read_bytes(), "Windows")
+    loose = target / "x86_64-pc-windows-msvc/release/twenty-recap.exe"
+    check_windows(setup, loose, programs["TwentyRecap-Setup.exe"])
 
     out = target / f"release-{version}"
     shutil.rmtree(out, ignore_errors=True)
@@ -133,6 +181,8 @@ def main():
         "version": version,
         "notes": notes,
         "notes_vi": notes_vi,
+        # An older macOS is not offered this version (update.rs).
+        "minimum_macos": json.loads((ROOT / "src-tauri/tauri.conf.json").read_text())["bundle"]["macOS"]["minimumSystemVersion"],
         "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "platforms": {
             platform: {
@@ -143,7 +193,7 @@ def main():
     }, indent=2, ensure_ascii=False) + "\n")
 
     names = [*files, "latest.json"]
-    sums = "\n".join(f"{hashlib.sha256((out / name).read_bytes()).hexdigest()}  {name}" for name in names)
+    sums = "\n".join(f"{sha256((out / name).read_bytes())}  {name}" for name in names)
     body = out / "notes.md"
     body.write_text(f"{notes}\n\n### SHA-256\n```\n{sums}\n```\n")
     print(sums)
@@ -151,7 +201,7 @@ def main():
     quote = lambda *words: " ".join(shlex.quote(str(word)) for word in words)
     print(f"""
 1. Make a draft. Nobody sees it, and no app is told about it.
-{quote("gh", "release", "create", tag, "--repo", REPO, "--draft", "--target", "main",
+{quote("gh", "release", "create", tag, "--repo", REPO, "--draft", "--target", commit,
        "--title", f"Twenty Recap {version}", "--notes-file", body, *(out / name for name in names))}
 
 2. All {len(names)} files must be listed as "uploaded" here:

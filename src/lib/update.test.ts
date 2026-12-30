@@ -23,6 +23,12 @@ it("stays away after not now, until there is a newer version or work going on", 
   expect(shown({ kind: "installing", version })).toBe(true);
 });
 
+it("keeps an installation that cannot be tried again on the screen", () => {
+  const lost: UpdateState = { kind: "error", step: "install", reason: "other", message: "moved to /x/old.app", version: null };
+  expect(updateNotice(lost, null)).toBe(lost);
+  expect(updateNotice(lost, version)).toBe(lost);
+});
+
 it("tells the progress in quarters", () => {
   expect([0, 24, 25, 74, 99, 100, 130].map((n) => quarter(n, 100))).toEqual([0, 0, 25, 50, 75, 100, 100]);
   expect(quarter(50, null)).toBe(0);

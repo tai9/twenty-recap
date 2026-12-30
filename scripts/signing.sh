@@ -34,5 +34,22 @@ sign_update() {
   [[ -s "$1.sig" ]] || { echo "error: $1 was not signed" >&2; return 1; }
 }
 
+# What the build is made from: the commit, or "changed" when some file differs from it.
+source_state() {
+  local changes
+  changes=$(git status --porcelain) && [[ -z $changes ]] && git rev-parse HEAD || echo changed
+}
+
+# record_build <source_state at the start> <program> <file>…: writes <file>.build for release.py, which publishes only
+# what was made from the published source: commit, SHA-256 of the program, SHA-256 of the file.
+record_build() {
+  local from=$1 program=$2 file
+  shift 2
+  [[ $(source_state) == "$from" ]] || from=changed
+  for file in "$@"; do
+    printf '%s\n' "$from" "$(shasum -a 256 <"$program" | cut -d' ' -f1)" "$(shasum -a 256 <"$file" | cut -d' ' -f1)" >"$file.build"
+  done
+}
+
 # The version of the app, as in tauri.conf.json.
 app_version() { node -p 'require("./src-tauri/tauri.conf.json").version'; }

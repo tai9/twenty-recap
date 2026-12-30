@@ -50,7 +50,8 @@ dmg="$CARGO_TARGET_DIR/release/bundle/dmg/TwentyRecap.dmg"
 update="$CARGO_TARGET_DIR/release/bundle/macos/TwentyRecap.app.tar.gz"
 
 pnpm models
-rm -rf "$app" "$dmg" "$update" "$update.sig"
+rm -rf "$app" "$dmg" "$dmg.build" "$update" "$update.sig" "$update.build"
+from=$(source_state)
 pnpm tauri build --bundles app
 
 # --- what is inside ---
@@ -176,6 +177,8 @@ if [[ $notarize ]]; then
   spctl -a -t open --context context:primary-signature -vv "$dmg"
 fi
 hdiutil verify -quiet "$dmg"
+record_build "$from" "$app/Contents/MacOS/twenty-recap" "$dmg"
+[[ ! -e $update ]] || record_build "$from" "$app/Contents/MacOS/twenty-recap" "$update"
 
 echo
 [[ $notarize ]] && echo "Signed and notarized." || echo "Signed ad-hoc, not notarized: macOS asks the person to allow the first launch."

@@ -23,7 +23,7 @@ export function UpdateNotice() {
               void install();
             }}
             onOpenPage={() => void openPage()}
-            onDismiss={() => state.version && dismissUpdate(state.version)}
+            onDismiss={state.version === null ? undefined : () => state.version && dismissUpdate(state.version)}
           />
         </section>
       )}

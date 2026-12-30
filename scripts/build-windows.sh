@@ -12,12 +12,15 @@ export LANG="${LANG:-en_US.UTF-8}" # without one makensis stops with std::bad_al
 . scripts/remap-paths.sh
 remap_paths
 
+version=$(app_version)
+release="${CARGO_TARGET_DIR:-src-tauri/target}/x86_64-pc-windows-msvc/release"
+setup="$release/bundle/nsis/Twenty Recap_${version}_x64-setup.exe"
+rm -f "$setup" "$setup.sig" "$setup.build"
+from=$(source_state)
+
 pnpm models
 pnpm tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis
-
-version=$(app_version)
-setup="${CARGO_TARGET_DIR:-src-tauri/target}/x86_64-pc-windows-msvc/release/bundle/nsis/Twenty Recap_${version}_x64-setup.exe"
-rm -f "$setup.sig"
+record_build "$from" "$release/twenty-recap.exe" "$setup"
 ls -lh "$setup"
 if [[ -e $update_key ]]; then
   sign_update "$setup" "$version"
