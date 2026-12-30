@@ -6,7 +6,7 @@ use crate::shared::fragments;
 use crate::shared::picture::Picture;
 use crate::shared::session::{FRAMES_PER_SECOND, Movie};
 use crate::shared::timeline::MIX_RATE;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use recap_lang::tr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,21 +64,17 @@ impl Mp4 {
     }
 
     fn write(&self, stream: u32, data: &[u8], start: f64, duration: f64) -> windows::core::Result<()> {
-        unsafe {
-            let buffer = MFCreateMemoryBuffer(data.len() as u32)?;
-            let mut target = std::ptr::null_mut();
-            buffer.Lock(&mut target, None, None)?;
-            std::ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
-            buffer.Unlock()?;
-            buffer.SetCurrentLength(data.len() as u32)?;
-            let sample = MFCreateSample()?;
-            sample.AddBuffer(&buffer)?;
-            // The end is rounded, not the duration: rounding errors must not add up.
-            let start_ticks = ticks(start);
-            sample.SetSampleTime(start_ticks)?;
-            sample.SetSampleDuration(ticks(start + duration) - start_ticks)?;
-            self.writer.WriteSample(stream, &sample)
+        write(&self.writer, stream, data, start, duration)
+    }
+
+    /// Until the encoder has worked most of its pictures off. For a file, where nothing has to be skipped.
+    pub fn catch_up(&self) -> Result<()> {
+        let patience = Instant::now() + Duration::from_secs(60);
+        while self.queued() > 30_000_000 {
+            if Instant::now() > patience { bail!(tr!("The video encoder of Windows does not respond.", "Bộ mã hoá video của Windows không phản hồi.")) }
+            std::thread::sleep(Duration::from_millis(2));
         }
+        Ok(())
     }
 
     /// Bytes waiting for the video encoder.
@@ -88,17 +84,65 @@ impl Mp4 {
     }
 }
 
+pub fn write(writer: &IMFSinkWriter, stream: u32, data: &[u8], start: f64, duration: f64) -> windows::core::Result<()> {
+    unsafe {
+        let buffer = MFCreateMemoryBuffer(data.len() as u32)?;
+        let mut target = std::ptr::null_mut();
+        buffer.Lock(&mut target, None, None)?;
+        std::ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
+        buffer.Unlock()?;
+        buffer.SetCurrentLength(data.len() as u32)?;
+        let sample = MFCreateSample()?;
+        sample.AddBuffer(&buffer)?;
+        // The end is rounded, not the duration: rounding errors must not add up.
+        let start_ticks = ticks(start);
+        sample.SetSampleTime(start_ticks)?;
+        sample.SetSampleDuration(ticks(start + duration) - start_ticks)?;
+        writer.WriteSample(stream, &sample)
+    }
+}
+
+/// 48 kHz mono, right after the `written` samples before it.
+pub fn write_sound(writer: &IMFSinkWriter, stream: u32, samples: &[f32], written: u64) -> windows::core::Result<()> {
+    let data: Vec<u8> = samples.iter().flat_map(|s| ((s * 32767.0) as i16).to_le_bytes()).collect();
+    write(writer, stream, &data, written as f64 / MIX_RATE, samples.len() as f64 / MIX_RATE)
+}
+
 /// Media Foundation counts in 100 ns.
 fn ticks(seconds: f64) -> i64 { (seconds * 1e7).round() as i64 }
 
 fn pair(high: u32, low: u32) -> u64 { (high as u64) << 32 | low as u64 }
 
+pub fn attributes(count: u32) -> windows::core::Result<IMFAttributes> {
+    let mut out = None;
+    unsafe { MFCreateAttributes(&mut out, count) }?;
+    out.ok_or_else(|| windows::Win32::Foundation::E_POINTER.into())
+}
+
+/// An AAC stream that takes 48 kHz mono.
+pub fn add_sound(writer: &IMFSinkWriter) -> windows::core::Result<u32> {
+    unsafe {
+        let sound = |kind: &GUID| -> windows::core::Result<IMFMediaType> {
+            let t = MFCreateMediaType()?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+            t.SetGUID(&MF_MT_SUBTYPE, kind)?;
+            t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+            t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, MIX_RATE as u32)?;
+            t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 1)?;
+            Ok(t)
+        };
+        let audio_out = sound(&MFAudioFormat_AAC)?;
+        audio_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_BYTES_PER_SECOND)?;
+        let audio = writer.AddStream(&audio_out)?;
+        let audio_in = sound(&MFAudioFormat_PCM)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 2)?;
+        audio_in.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MIX_RATE as u32 * 2)?;
+        writer.SetInputMediaType(audio, &audio_in, None)?;
+        Ok(audio)
+    }
+}
+
 fn open(path: &Path, container: &GUID, (width, height): (usize, usize), log: &Log) -> windows::core::Result<(IMFSinkWriter, u32, u32)> {
-    let attributes = |count: u32| -> windows::core::Result<IMFAttributes> {
-        let mut out = None;
-        unsafe { MFCreateAttributes(&mut out, count) }?;
-        out.ok_or_else(|| windows::Win32::Foundation::E_POINTER.into())
-    };
     let fragment = 5 * 10_000_000u64;
     unsafe {
         let options = attributes(3)?;
@@ -140,22 +184,7 @@ fn open(path: &Path, container: &GUID, (width, height): (usize, usize), log: &Lo
             writer.SetInputMediaType(video, &video_in, None)?;
         }
 
-        let sound = |kind: &GUID| -> windows::core::Result<IMFMediaType> {
-            let t = MFCreateMediaType()?;
-            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-            t.SetGUID(&MF_MT_SUBTYPE, kind)?;
-            t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-            t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, MIX_RATE as u32)?;
-            t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 1)?;
-            Ok(t)
-        };
-        let audio_out = sound(&MFAudioFormat_AAC)?;
-        audio_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_BYTES_PER_SECOND)?;
-        let audio = writer.AddStream(&audio_out)?;
-        let audio_in = sound(&MFAudioFormat_PCM)?;
-        audio_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 2)?;
-        audio_in.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MIX_RATE as u32 * 2)?;
-        writer.SetInputMediaType(audio, &audio_in, None)?;
+        let audio = add_sound(&writer)?;
 
         // The documentation does not say whether the option above reaches the MP4 sink, so it is also set there.
         let mut sink: Option<IMFAttributes> = None;
@@ -186,10 +215,9 @@ impl Movie for Mp4 {
     }
 
     fn sound(&mut self, samples: &[f32]) -> Result<()> {
-        let data: Vec<u8> = samples.iter().flat_map(|s| ((s * 32767.0) as i16).to_le_bytes()).collect();
-        let start = self.samples as f64 / MIX_RATE;
+        let written = self.samples;
         self.samples += samples.len() as u64;
-        self.write(self.audio, &data, start, samples.len() as f64 / MIX_RATE).map_err(|e| explain(tr!("Could not write the audio", "ghi tiếng"), e))
+        write_sound(&self.writer, self.audio, samples, written).map_err(|e| explain(tr!("Could not write the audio", "ghi tiếng"), e))
     }
 
     fn close(self, duration: f64) -> Result<()> {

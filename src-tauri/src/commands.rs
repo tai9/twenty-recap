@@ -1,13 +1,13 @@
 //! The commands of src/api/index.ts. All run off the main thread; errors are text for the user, in the language of the UI.
-use crate::logic::{is_processing, open_with_fallback, ui_language};
+use crate::logic::{is_processing, open_with_fallback, recap_wish, ui_language};
 use crate::state::{self, lock};
 use crate::applog::report;
-use crate::{chat, export, files, jobs, languages, os, recording, setup, update, watch};
+use crate::{chat, export, files, import, jobs, languages, os, recording, setup, update, watch};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use recap_capture::{Display, Kind, Permission};
 use recap_claude::ClaudeState;
-use recap_core::model::{ChatStep, Meeting, MeetingDetail, Settings};
+use recap_core::model::{ChatModel, ChatStep, Meeting, MeetingDetail, RecapEffort, Settings};
 use recap_lang::{Lang, tr, trf};
 use serde::Serialize;
 use tauri::AppHandle;
@@ -34,6 +34,7 @@ pub struct AppStatus {
     claude: ClaudeState,
     displays: Vec<Display>,
     active_meeting_id: Option<String>,
+    importing: Option<import::Import>,
     free_disk_bytes: u64,
 }
 
@@ -50,6 +51,8 @@ pub async fn get_status(app: AppHandle) -> Reply<AppStatus> {
                 Vec::new()
             }),
             active_meeting_id: recording::active_id(&state),
+            // Not yet while the file is being checked.
+            importing: lock(&state.import).clone().filter(|i| !i.meeting_id.is_empty()),
             free_disk_bytes: os::free_bytes(&state.data_dir),
         })
     })
@@ -79,6 +82,38 @@ pub async fn stop_recording(app: AppHandle) -> Reply<Meeting> {
 #[tauri::command]
 pub async fn discard_recording(app: AppHandle) -> Reply<()> {
     blocking(move || recording::discard(&app)).await
+}
+
+/// Picks the audio or video file to import. None when cancelled.
+#[tauri::command]
+pub async fn pick_media_file(app: AppHandle) -> Reply<Option<std::path::PathBuf>> {
+    blocking(move || {
+        let name = tr!("Audio and video", "Âm thanh và video");
+        let picked = app.dialog().file().add_filter(name, import::EXTENSIONS).blocking_pick_file();
+        picked.map(|f| f.into_path().context(tr!("Could not read the path you picked", "Không đọc được đường dẫn đã chọn"))).transpose()
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn inspect_file(path: std::path::PathBuf) -> Reply<import::Info> {
+    blocking(move || import::inspect(&path)).await
+}
+
+/// Returns the new meeting once the file is accepted; events tell the rest.
+#[tauri::command]
+pub async fn import_file(app: AppHandle, path: std::path::PathBuf, language: String) -> Reply<Meeting> {
+    blocking(move || import::start(&app, &path, &language)).await
+}
+
+/// Returns when nothing is left of the import.
+#[tauri::command]
+pub async fn cancel_import(app: AppHandle) -> Reply<()> {
+    blocking(move || {
+        import::cancel(&state::get(&app));
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -132,7 +167,8 @@ pub async fn delete_meeting(app: AppHandle, id: String) -> Reply<()> {
             return Err(anyhow!(tr!("This meeting is still being recorded.", "Buổi này đang được ghi.")));
         }
         let status = state.store.get(&id).context(tr!("Could not read this meeting", "Không đọc được buổi họp"))?.status;
-        if state.busy(&id) || (is_processing(status) && *lock(&state.transcribing) > 0) {
+        let importing = lock(&state.import).as_ref().is_some_and(|i| i.meeting_id == id);
+        if state.busy(&id) || importing || (is_processing(status) && *lock(&state.transcribing) > 0) {
             bail!(tr!("This meeting is still being processed. Wait until it is done, then delete it.", "Buổi này đang được xử lý, hãy đợi xong rồi xoá."));
         }
         let dir = state.store.dir(&id)?;
@@ -180,7 +216,13 @@ pub async fn reveal_saved(app: AppHandle, id: String) -> Reply<()> {
 
 #[tauri::command]
 pub async fn run_recap(app: AppHandle, id: String) -> Reply<()> {
-    blocking(move || jobs::run_recap(&app, &id)).await
+    blocking(move || jobs::run_recap(&app, &id, None)).await
+}
+
+/// As `run_recap`, with this model and effort instead of the ones in the settings.
+#[tauri::command]
+pub async fn rewrite_recap(app: AppHandle, id: String, model: ChatModel, effort: RecapEffort) -> Reply<()> {
+    blocking(move || jobs::run_recap(&app, &id, Some(recap_wish(model, effort)))).await
 }
 
 #[tauri::command]

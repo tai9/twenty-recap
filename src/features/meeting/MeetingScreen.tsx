@@ -1,23 +1,27 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { api, type AppStatus, type MeetingDetail, type SavedCopy } from "../../api";
+import { api, type AppStatus, type MediaKind, type MeetingDetail, type SavedCopy, type Settings } from "../../api";
 import { Icon } from "../../components/Icon";
+import { RecapChoice } from "../../components/RecapChoice";
 import { Transcript } from "../../components/Transcript";
 import { Button, Confirm, ErrorNote, Message, Skeleton } from "../../components/ui";
 import { errorText } from "../../lib/errors";
 import { useCopy } from "../../lib/hooks";
+import { useImport } from "../../lib/importing";
 import { htmlLang } from "../../lib/languages";
 import { recapForClipboard } from "../../lib/recap";
+import { readSettings } from "../../lib/settings";
 import { formatDay, formatDuration, formatTime } from "../../lib/time";
 import { t } from "../../strings";
+import { ImportStrip } from "../import/ImportStrip";
 import { ChatPanel } from "./ChatPanel";
 import { MoreMenu } from "./MoreMenu";
 import { RecapTab } from "./RecapTab";
 import { useChatWidth } from "./useChatWidth";
 import { useMeetingDetail } from "./useMeetingDetail";
-import { VideoTab, type Seek } from "./VideoTab";
+import { PlayerTab, type Seek } from "./PlayerTab";
 
-type Tab = "recap" | "transcript" | "video";
-const TABS: Tab[] = ["recap", "transcript", "video"];
+type Tab = "recap" | "transcript" | "player";
+const TABS: Tab[] = ["recap", "transcript", "player"];
 
 export function MeetingScreen({ id, notice, claude, onBack, onError }: {
   id: string; notice?: string; claude: AppStatus["claude"] | undefined; onBack: () => void; onError: (message: string) => void;
@@ -27,6 +31,8 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
   const [tab, setTab] = useState<Tab>("recap");
   const [seek, setSeek] = useState<Seek | null>(null);
   const [asking, setAsking] = useState<"rewrite" | "remove" | null>(null);
+  /** What was last chosen here; until then, what the settings say. */
+  const [choice, setChoice] = useState<Pick<Settings, "recapModel" | "recapEffort"> | null>(null);
   const [removing, setRemoving] = useState(false);
   const [chatWidth, setChatWidth] = useChatWidth();
   const [renaming, setRenaming] = useState(false);
@@ -35,11 +41,13 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
   const [showNotice, setShowNotice] = useState(true);
   const { copied, copy } = useCopy(onError);
 
-  const canPlay = Boolean(detail?.videoPath);
+  const running = useImport();
+  const importing = running?.meetingId === id ? running : null;
+  const canPlay = Boolean(detail?.videoPath ?? detail?.audioPath);
   const jump = useCallback(
     (at: number) => {
       setSeek((s) => ({ at, n: (s?.n ?? 0) + 1 }));
-      setTab(canPlay ? "video" : "transcript");
+      setTab(canPlay ? "player" : "transcript");
     },
     [canPlay],
   );
@@ -84,6 +92,12 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
       await state.refetch();
     }).finally(() => setSaving(false));
   };
+  const askRewrite = async () => {
+    // Without the settings Claude Code chooses, as it would without this question.
+    const settings = choice ?? (await readSettings().catch(() => null));
+    setChoice({ recapModel: settings?.recapModel ?? "default", recapEffort: settings?.recapEffort ?? "default" });
+    setAsking("rewrite");
+  };
   const { saved } = detail;
   const settled = detail.status === "ready" || detail.status === "recap_failed";
   return (
@@ -97,15 +111,15 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
               <Icon name={copied ? "check" : "copy"} size={16} />{copied ? t.common.copied : t.common.copy}
             </Button>
           )}
-          <Button look="bare" title={t.meeting.saveHint} disabled={saving || detail.status === "recording"} onClick={() => save(false)}>
+          <Button look="bare" title={t.meeting.saveHint(detail.mediaKind)} disabled={saving || importing !== null || detail.status === "recording"} onClick={() => save(false)}>
             <Icon name="folder" size={16} />{saving ? t.meeting.saving : t.meeting.save}
           </Button>
           <MoreMenu
             items={[
               { label: t.meeting.rename, run: () => setRenaming(true) },
               { label: t.meeting.reveal, run: () => void attempt(() => api.revealMeeting(id)) },
-              { label: t.meeting.rewrite, disabled: !settled || detail.busy, run: () => (detail.recap ? setAsking("rewrite") : void attempt(state.runRecap)) },
-              { label: t.meeting.remove, run: () => setAsking("remove") },
+              { label: t.meeting.rewrite, disabled: !settled || detail.busy, run: () => void (detail.recap ? askRewrite() : attempt(state.runRecap)) },
+              { label: t.meeting.remove, disabled: importing !== null, run: () => setAsking("remove") },
             ]}
           />
         </header>
@@ -124,33 +138,43 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
               <h1 dir="auto" lang={htmlLang(detail.language)} className="wide selectable text-left text-[22px] leading-tight font-semibold break-words" onDoubleClick={() => setRenaming(true)}>{detail.title}</h1>
             )}
             <p className="mt-1 text-ink-2 tabular-nums first-letter:uppercase">{formatDay(detail.startedAt)}, {formatTime(detail.startedAt)}, {formatDuration(detail.durationSec)}</p>
+            {detail.importedAt && <p className="text-ink-2 tabular-nums">{t.importing.imported(formatDay(detail.importedAt), formatTime(detail.importedAt))}</p>}
           </div>
+          {importing && <ImportStrip now={importing} onError={onError} />}
           {notice && showNotice && <ErrorNote title={t.recording.interrupted} message={notice} onClose={() => setShowNotice(false)} />}
           {state.error && <ErrorNote message={state.error} onRetry={() => void state.refetch()} />}
           {saved && saved.path !== hiddenCopy && (
             <SavedNote saved={saved} busy={saving} onElsewhere={() => save(true)} onOpen={() => void attempt(() => api.revealSaved(id))} onClose={() => setHiddenCopy(saved.path)} />
           )}
-          {asking === "rewrite" && (
-            <Confirm title={t.meeting.rewriteAsk} body={t.meeting.rewriteBody} confirm={t.meeting.rewriteConfirm} onCancel={() => setAsking(null)}
-              onConfirm={() => { setAsking(null); openTab("recap"); void attempt(state.runRecap); }} />
+          {asking === "rewrite" && choice && (
+            <Confirm title={t.meeting.rewriteAsk} body={t.meeting.rewriteBody(detail.chat.length > 0)} confirm={t.meeting.rewriteConfirm} busy={!settled || detail.busy}
+              onCancel={() => {
+                setAsking(null);
+                setChoice(null);
+                // The menu that may have opened this is gone, and WebKit does not focus a clicked button.
+                document.getElementById(tab === "recap" && document.getElementById("write-again") ? "write-again" : `tab-${tab}`)?.focus();
+              }}
+              onConfirm={() => { setAsking(null); openTab("recap"); if (recapBox.current) recapBox.current.scrollTop = 0; void attempt(() => state.rewriteRecap(choice.recapModel, choice.recapEffort)); }}>
+              <RecapChoice model={choice.recapModel} effort={choice.recapEffort} onChange={(patch) => setChoice({ ...choice, ...patch })} />
+            </Confirm>
           )}
           {asking === "remove" && (
-            <Confirm title={t.meeting.removeAsk} body={t.meeting.removeBody} confirm={t.meeting.removeConfirm} busy={removing} onCancel={() => setAsking(null)}
+            <Confirm title={t.meeting.removeAsk} body={t.meeting.removeBody(detail.mediaKind)} confirm={t.meeting.removeConfirm} busy={removing} onCancel={() => setAsking(null)}
               onConfirm={() => {
                 setRemoving(true);
                 void attempt(async () => { await api.deleteMeeting(id); onBack(); }).finally(() => setRemoving(false));
               }} />
           )}
-          <Tabs tab={tab} onChange={openTab} />
+          <Tabs tab={tab} media={detail.mediaKind} onChange={openTab} />
         </div>
 
         <div id="panel" role="tabpanel" aria-labelledby={`tab-${tab}`} className="min-h-0 flex-1 pt-4">
           <div ref={recapBox} hidden={tab !== "recap"} onScroll={(e) => { if (tab === "recap") recapTop.current = e.currentTarget.scrollTop; }} className="scroll h-full px-6 pb-10">
-            <RecapTab detail={detail} state={state} claude={claude} onJump={jump} onTranscript={() => openTab("transcript")}
-              onRun={() => void attempt(state.runRecap)} onCancel={() => void attempt(() => api.cancelClaude(id))} />
+            <RecapTab detail={detail} importing={importing !== null} state={state} claude={claude} onJump={jump} onTranscript={() => openTab("transcript")}
+              onRewrite={() => void askRewrite()} onRun={() => void attempt(state.runRecap)} onCancel={() => void attempt(() => api.cancelClaude(id))} />
           </div>
           {tab === "transcript" && <div className="scroll h-full px-6 pb-10"><TranscriptTab detail={detail} focusAt={seek?.at ?? null} onJump={jump} /></div>}
-          {tab === "video" && <VideoTab detail={detail} seek={seek} onJump={jump} />}
+          {tab === "player" && <PlayerTab detail={detail} seek={seek} onJump={jump} />}
         </div>
       </div>
       <ChatPanel detail={detail} state={state} claude={claude} onJump={jump} onError={onError} onResize={setChatWidth} />
@@ -189,7 +213,7 @@ function TranscriptTab({ detail, focusAt, onJump }: { detail: MeetingDetail; foc
   return detail.status === "transcribing" ? <Message title={t.meeting.transcriptPending} /> : <Message title={t.meeting.noTranscriptTitle} body={t.meeting.noTranscriptBody} />;
 }
 
-function Tabs({ tab, onChange }: { tab: Tab; onChange: (tab: Tab) => void }) {
+function Tabs({ tab, media, onChange }: { tab: Tab; media: MediaKind; onChange: (tab: Tab) => void }) {
   return (
     <div
       role="tablist"
@@ -215,7 +239,7 @@ function Tabs({ tab, onChange }: { tab: Tab; onChange: (tab: Tab) => void }) {
           onClick={() => onChange(name)}
           className={`-mb-px h-9 border-b-2 font-medium ${name === tab ? "border-signal text-ink" : "border-transparent text-ink-2 hover:text-ink"}`}
         >
-          {t.meeting.tabs[name]}
+          {t.meeting.tabs[name === "player" ? media : name]}
         </button>
       ))}
     </div>

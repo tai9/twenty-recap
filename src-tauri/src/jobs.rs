@@ -1,13 +1,14 @@
 //! Background work after a recording: finishing the transcript, and Claude runs (recap and chat).
 use crate::applog::report;
 use crate::export;
-use crate::logic::{is_processing, recap_language, recap_outcome};
+use crate::logic::{claude_run, is_processing, recap_language, recap_measured, recap_outcome, recap_wish};
 use crate::state::{self, emit, lock};
+use crate::stopwatch::Stopwatch;
 use anyhow::{Context, Result, bail};
-use recap_claude::Cancel;
+use recap_claude::{Cancel, Wish};
 use recap_core::asr::Transcriber;
 use recap_core::languages;
-use recap_core::model::MeetingStatus;
+use recap_core::model::{MeetingStatus, RecapRun};
 use recap_lang::tr;
 use serde_json::json;
 use std::thread;
@@ -31,10 +32,12 @@ impl Drop for Counted {
     }
 }
 
-pub fn spawn_transcript(app: AppHandle, id: String, transcriber: Option<Transcriber>, recap: bool) {
+/// `seconds`: how long the transcript took, asked once it is finished.
+pub fn spawn_transcript(app: AppHandle, id: String, transcriber: Option<Transcriber>, recap: bool, seconds: impl FnOnce() -> f64 + Send + 'static) {
+    // Counted before this returns, so that quitting never slips in between.
+    let counted = Counted::new(&app);
     thread::spawn(move || {
-        let counted = Counted(app.clone());
-        let has_text = finish_transcript(&app, &id, transcriber);
+        let has_text = finish_transcript(&app, &id, transcriber, seconds);
         // Claim the recap before this job stops counting, so the meeting is never left looking idle.
         let claimed = match has_text {
             Ok(true) if recap => Some(begin_recap(&app, &id)),
@@ -44,7 +47,7 @@ pub fn spawn_transcript(app: AppHandle, id: String, transcriber: Option<Transcri
         };
         drop(counted);
         match claimed {
-            Some(Ok(Some(cancel))) => run_claimed_recap(&app, &id, &cancel),
+            Some(Ok(Some(cancel))) => run_claimed_recap(&app, &id, None, &cancel),
             Some(Err(e)) => report("after transcript", e),
             _ => {}
         }
@@ -53,11 +56,18 @@ pub fn spawn_transcript(app: AppHandle, id: String, transcriber: Option<Transcri
 }
 
 /// Returns whether anything was said.
-fn finish_transcript(app: &AppHandle, id: &str, transcriber: Option<Transcriber>) -> Result<bool> {
+fn finish_transcript(app: &AppHandle, id: &str, transcriber: Option<Transcriber>, seconds: impl FnOnce() -> f64) -> Result<bool> {
     let state = state::get(app);
     // A failure here still leaves the sentences saved while recording.
     let finished = transcriber.map_or(Ok(()), Transcriber::finish);
     state.store.finalize_transcript(id).context(tr!("Could not save the transcript", "Không lưu được lời thoại"))?;
+    if finished.is_ok() {
+        let seconds = seconds();
+        // Not worth losing the recap over.
+        if let Err(e) = state.edit(app, id, |m| m.measured.transcript_sec = Some(seconds)) {
+            report("transcript time", e);
+        }
+    }
     let has_text = !state.store.detail(id, false)?.segments.is_empty();
     match finished {
         Err(e) if !has_text => Err(e.context(tr!("Could not transcribe this meeting", "Không chép được lời"))),
@@ -91,8 +101,8 @@ fn begin_recap(app: &AppHandle, id: &str) -> Result<Option<Cancel>> {
     Ok(Some(cancel))
 }
 
-/// Writes the recap again from the transcript. Returns once it has started.
-pub fn run_recap(app: &AppHandle, id: &str) -> Result<()> {
+/// Writes the recap again from the transcript, with `wish` or what the settings say. Returns once it has started.
+pub fn run_recap(app: &AppHandle, id: &str, wish: Option<Wish>) -> Result<()> {
     let state = state::get(app);
     let detail = state.store.detail(id, false).context(tr!("Could not read this meeting", "Không đọc được buổi họp"))?;
     if is_processing(detail.meeting.status) && detail.meeting.status != MeetingStatus::Recapping {
@@ -104,7 +114,7 @@ pub fn run_recap(app: &AppHandle, id: &str) -> Result<()> {
     if let Some(cancel) = begin_recap(app, id)? {
         let (app, id) = (app.clone(), id.to_string());
         thread::spawn(move || {
-            run_claimed_recap(&app, &id, &cancel);
+            run_claimed_recap(&app, &id, wish, &cancel);
             export::complete(&app, &id);
         });
     }
@@ -119,27 +129,34 @@ fn done(app: &AppHandle, id: &str, error: Option<&str>) {
     emit(app, "claude:done", json!({ "meetingId": id, "kind": "recap", "error": error }));
 }
 
-fn run_claimed_recap(app: &AppHandle, id: &str, cancel: &Cancel) {
+fn run_claimed_recap(app: &AppHandle, id: &str, wish: Option<Wish>, cancel: &Cancel) {
     let state = state::get(app);
-    let glossary = state.store.settings().glossary;
+    let settings = state.store.settings();
+    let wish = wish.unwrap_or_else(|| recap_wish(settings.recap_model, settings.recap_effort));
     let dir = state.store.dir(id);
-    let had_recap = dir.as_ref().is_ok_and(|d| d.join("recap.md").is_file());
+    let read = || state.store.dir(id).ok().and_then(|d| std::fs::read(d.join("recap.md")).ok());
+    let before = read();
+    let mut watch = Stopwatch::start();
     let result = dir.and_then(|dir| {
-        let language = languages::find(&state.store.get(id)?.language)?;
+        let meeting = state.store.get(id)?;
+        let language = languages::find(&meeting.language)?;
         let (nearest, other) = recap_language(language);
-        recap_claude::recap(&dir, nearest, other.as_deref(), &glossary, cancel, &mut |text| delta(app, id, text))?;
-        Ok(dir)
+        let run = recap_claude::recap(&dir, nearest, other.as_deref(), meeting.imported_at.is_some(), &settings.glossary, wish, cancel, &mut || watch = Stopwatch::start(), &mut |text| delta(app, id, text))?;
+        let (screenshots, note) = (run.screenshots, run.note.clone());
+        Ok((dir, RecapRun { run: claude_run(watch.seconds(), run), screenshots, note }))
     });
+    let rewritten = read() != before;
     let stopped = state.finish(app, id);
     let failure = result.as_ref().err().map(|e| format!("{e:#}"));
     if let Some(e) = failure.as_ref().filter(|_| !stopped) {
         report("recap failed", e);
     }
-    let (status, error) = recap_outcome(failure, stopped, had_recap);
+    let (status, error) = recap_outcome(failure, stopped, before.is_some() && !rewritten);
     let saved = state.edit(app, id, |m| {
         m.status = status;
         m.error = error.clone();
-        if let Ok(dir) = &result {
+        m.measured.recap = recap_measured(m.measured.recap.take(), result.as_ref().ok().map(|(_, run)| run.clone()), rewritten);
+        if let Ok((dir, _)) = &result {
             state.retitle(dir, m);
         }
     });

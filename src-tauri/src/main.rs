@@ -6,6 +6,7 @@ mod chat;
 mod commands;
 mod export;
 mod files;
+mod import;
 mod jobs;
 mod languages;
 mod logic;
@@ -16,6 +17,7 @@ mod quit;
 mod recording;
 mod setup;
 mod state;
+mod stopwatch;
 mod update;
 mod watch;
 
@@ -32,7 +34,12 @@ fn setup(app: &mut tauri::App) -> anyhow::Result<()> {
     let store = Store::open(&data_dir)?;
     recap_lang::set(logic::ui_language(&store.settings()));
     // Before the window asks for the list. A broken meeting must not keep the app from opening.
-    let recovered = store.recover().unwrap_or_else(|e| {
+    let recovered = store.recover(|dir| {
+        recap_claude::put_back_recap(dir).unwrap_or_else(|e| {
+            report("put back a recap", e);
+            false
+        })
+    }).unwrap_or_else(|e| {
         report("recover", e);
         Vec::new()
     });
@@ -87,6 +94,10 @@ fn main() {
             commands::start_recording,
             commands::stop_recording,
             commands::discard_recording,
+            commands::pick_media_file,
+            commands::inspect_file,
+            commands::import_file,
+            commands::cancel_import,
             commands::list_meetings,
             commands::get_meeting,
             commands::rename_meeting,
@@ -96,6 +107,7 @@ fn main() {
             commands::pick_save_folder,
             commands::reveal_saved,
             commands::run_recap,
+            commands::rewrite_recap,
             commands::send_chat,
             commands::cancel_claude,
             commands::answer_chat,

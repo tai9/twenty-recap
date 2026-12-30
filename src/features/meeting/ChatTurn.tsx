@@ -1,11 +1,12 @@
 import { memo, useState } from "react";
-import { api, type ChatFile, type ChatMessage, type ChatStep, type Shot } from "../../api";
+import { api, type ChatFile, type ChatMessage, type ChatStep, type ClaudeRun, type Shot } from "../../api";
 import { Bars, Icon } from "../../components/Icon";
 import { Markdown } from "../../components/Markdown";
 import { Button } from "../../components/ui";
 import { formatBytes } from "../../lib/chat";
 import { errorText } from "../../lib/errors";
 import { useCopy } from "../../lib/hooks";
+import { formatSeconds, modelName } from "../../lib/measure";
 import { t } from "../../strings";
 
 export const UserTurn = memo(function UserTurn({ text, attachments }: Pick<ChatMessage, "text" | "attachments">) {
@@ -28,6 +29,7 @@ interface AssistantProps {
   text: string;
   steps: ChatStep[];
   files?: ChatFile[];
+  run?: ClaudeRun | null;
   shots: Shot[];
   running?: boolean;
   onJump: (seconds: number) => void;
@@ -36,7 +38,7 @@ interface AssistantProps {
 
 const NO_FILES: ChatFile[] = [];
 
-export const AssistantTurn = memo(function AssistantTurn({ meetingId, text, steps, files = NO_FILES, shots, running = false, onJump, onError }: AssistantProps) {
+export const AssistantTurn = memo(function AssistantTurn({ meetingId, text, steps, files = NO_FILES, run = null, shots, running = false, onJump, onError }: AssistantProps) {
   const { copied, copy } = useCopy(onError);
   return (
     <div className="space-y-2.5">
@@ -59,10 +61,15 @@ export const AssistantTurn = memo(function AssistantTurn({ meetingId, text, step
           <span className="text-ink-2"><Icon name="external" size={16} /></span>
         </button>
       ))}
-      {text && !running && (
-        <Button look="bare" className="-ml-2 !h-7 text-ink-2" aria-label={copied ? t.common.copied : t.chat.copyAnswer} title={t.chat.copyAnswer} onClick={() => void copy(text)}>
-          <Icon name={copied ? "check" : "copy"} size={15} />
-        </Button>
+      {(text || run) && !running && (
+        <div className="flex items-center gap-1 text-[13px] text-ink-2">
+          {text && (
+            <Button look="bare" className="-ml-2 !h-7 text-ink-2" aria-label={copied ? t.common.copied : t.chat.copyAnswer} title={t.chat.copyAnswer} onClick={() => void copy(text)}>
+              <Icon name={copied ? "check" : "copy"} size={15} />
+            </Button>
+          )}
+          {run && <p className="min-w-0 break-words tabular-nums"><span className="sr-only">{t.measure.answeredIn} </span>{[formatSeconds(run.seconds), run.model && modelName(run.model)].filter(Boolean).join(", ")}</p>}
+        </div>
       )}
     </div>
   );

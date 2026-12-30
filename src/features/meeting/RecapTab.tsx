@@ -9,21 +9,24 @@ import { htmlLang } from "../../lib/languages";
 import { dropTitle } from "../../lib/recap";
 import { CHANGED_CLASS } from "../../lib/remark";
 import { t } from "../../strings";
+import { MeasureNote } from "./MeasureNote";
 import type { MeetingState } from "./useMeetingDetail";
 
-export function RecapTab({ detail, state, claude, onRun, onCancel, onTranscript, onJump }: {
-  detail: MeetingDetail; state: MeetingState; claude: AppStatus["claude"] | undefined; onRun: () => void; onCancel: () => void; onTranscript: () => void; onJump: (s: number) => void;
+export function RecapTab({ detail, importing, state, claude, onRun, onRewrite, onCancel, onTranscript, onJump }: {
+  detail: MeetingDetail; importing: boolean; state: MeetingState; claude: AppStatus["claude"] | undefined; onRun: () => void; onRewrite: () => void; onCancel: () => void; onTranscript: () => void; onJump: (s: number) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const { status, recap } = detail;
   const setup = useClaudeSetup();
-  const failed = status === "recap_failed";
+  // A rewrite that failed leaves the recap from before in place, whatever the status says then.
+  const failed = status === "recap_failed" || (status === "ready" && Boolean(recap) && detail.error !== null);
   const wanted = failed || (status === "ready" && !recap);
   const view = wanted ? connectView(claude, setup, detail.error) : "hidden";
   return (
     <div ref={root} className="mx-auto max-w-[70ch] space-y-5 text-[15px]">
       {(status === "transcribing" || status === "recording") && (
-        <Working title={t.meeting.transcribingTitle} body={t.meeting.transcribingBody} />
+        // The strip above the tabs already says what is going on.
+        importing ? <Message title={t.importing.recapLater} body={t.importing.recapLaterBody} /> : <Working title={t.meeting.transcribingTitle} body={t.meeting.transcribingBody} />
       )}
       {status === "recapping" && (
         <Working title={recap ? t.meeting.rewritingTitle : t.meeting.recappingTitle} body={t.meeting.recappingBody} progress={state.progress}>
@@ -31,7 +34,13 @@ export function RecapTab({ detail, state, claude, onRun, onCancel, onTranscript,
           <Button look="bare" className="h-9" onClick={onTranscript}>{t.meeting.viewTranscript}</Button>
         </Working>
       )}
-      {failed && view !== "connected" && (
+      {failed && recap && view !== "connected" && (
+        <ErrorNote title={t.meeting.rewriteFailed} message={detail.error ?? t.common.unknownError}>
+          <p>{t.meeting.rewriteFailedBody}</p>
+          {view === "hidden" && <Button look="strong" className="mt-3" onClick={onRewrite}>{t.common.retry}</Button>}
+        </ErrorNote>
+      )}
+      {failed && !recap && view !== "connected" && (
         <div>
           <ErrorNote title={t.meeting.failedTitle} message={detail.error ?? t.common.unknownError} onRetry={view === "hidden" ? onRun : undefined} />
           <p className="mt-3 flex items-center gap-2 text-ink-2">{t.meeting.failedBody}<Button look="bare" onClick={onTranscript}>{t.meeting.viewTranscript}</Button></p>
@@ -51,6 +60,7 @@ export function RecapTab({ detail, state, claude, onRun, onCancel, onTranscript,
           </button>
         </p>
       )}
+      {(status === "ready" || failed) && <MeasureNote detail={detail} onRewrite={recap ? onRewrite : undefined} />}
       {recap && <Markdown lang={htmlLang(detail.language)} text={dropTitle(recap, detail.title)} shots={detail.shots} before={state.before} onJump={onJump} />}
     </div>
   );

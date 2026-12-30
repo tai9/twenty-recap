@@ -2693,7 +2693,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "recap-capture"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "jpeg-encoder",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "recap-claude"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "dunce",
@@ -2717,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "recap-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2731,7 +2731,7 @@ dependencies = [
 
 [[package]]
 name = "recap-lang"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "sys-locale",
@@ -4176,7 +4176,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "twenty-recap"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

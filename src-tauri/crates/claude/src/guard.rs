@@ -212,7 +212,7 @@ fn walk(dir: &Path, below: &Path, visit: &mut dyn FnMut(&Path, bool) -> Result<b
 }
 
 /// Moves `dir/path` to `<data>/quarantine/<meeting>/path`: out of the way of later runs, but not lost.
-fn set_aside(dir: &Path, path: &Path) -> Result<()> {
+pub fn set_aside(dir: &Path, path: &Path) -> Result<()> {
     let data = dir.parent().and_then(Path::parent).context(tr!("The meeting folder is not valid", "Thư mục cuộc họp không hợp lệ"))?;
     let target = data.join("quarantine").join(dir.file_name().context(tr!("The meeting folder is not valid", "Thư mục cuộc họp không hợp lệ"))?).join(path);
     let mut free = target.clone();

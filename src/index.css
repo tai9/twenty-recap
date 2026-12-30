@@ -262,6 +262,10 @@
   }
 }
 
+.drop {
+  animation: fade-in 140ms;
+}
+
 .live-dot {
   animation: live 1.6s ease-in-out infinite;
 }

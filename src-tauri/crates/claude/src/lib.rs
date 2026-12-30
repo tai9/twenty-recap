@@ -2,19 +2,22 @@
 mod chat;
 mod cli;
 mod guard;
+mod meter;
 mod prompt;
 mod protocol;
 mod setup;
 #[cfg(windows)]
 mod windows;
 
+pub use meter::{Run, Tokens};
 pub use setup::{SetupError, SetupEvent};
 pub use chat::{Answer, Choice, Control, Event, Question, Request, Step, StepStatus, Turn};
 
 use anyhow::{Context, Result, anyhow, bail};
-use cli::RunError;
+use cli::{Refused, RunError};
 use recap_lang::{Lang, tr, trf};
 use std::fs;
+use std::io::Write;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -124,21 +127,107 @@ impl Cancel {
     }
 }
 
+/// The model and effort to write a recap with. None leaves it to Claude Code, and then nothing is passed on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wish {
+    /// An alias, such as "sonnet".
+    pub model: Option<&'static str>,
+    pub effort: Option<&'static str>,
+}
+
+impl Wish {
+    fn flags(&self) -> Vec<&'static str> {
+        let flag = |name, value: Option<&'static str>| value.map(|v| [name, v]);
+        [flag("--model", self.model), flag("--effort", self.effort)].into_iter().flatten().flatten().collect()
+    }
+
+    /// For a run that was refused with these flags and done without them.
+    fn refused(&self, why: Refused) -> String {
+        match (why, self.model) {
+            (Refused::Model, Some(model)) => {
+                let model = capitalized(model);
+                trf!(
+                    "Your Claude account cannot use {model} here, so Claude Code chose the model itself.",
+                    "Tài khoản Claude của bạn không dùng được {model} ở đây, nên Claude Code đã tự chọn mô hình."
+                )
+            }
+            (Refused::Effort, _) => tr!(
+                "This model does not offer the effort you chose, so Claude Code chose it itself.",
+                "Mô hình này không có mức suy nghĩ bạn chọn, nên Claude Code đã tự chọn."
+            )
+            .into(),
+            _ => tr!(
+                "Your version of Claude Code cannot be told which model or effort to use, so it chose itself. Update Claude Code to choose.",
+                "Phiên bản Claude Code của bạn chưa cho chọn mô hình hoặc mức suy nghĩ, nên nó đã tự chọn. Hãy cập nhật Claude Code để chọn được."
+            )
+            .into(),
+        }
+    }
+
+    /// For a run that was accepted and still turned out differently.
+    fn unmet(&self, run: &Run, effort_ignored: bool) -> Option<String> {
+        // Other providers have names of their own for the models.
+        let model = run.model.as_deref().filter(|m| m.starts_with("claude-"));
+        if self.model.zip(model).is_some_and(|(wish, model)| !model.contains(wish)) {
+            return Some(tr!("Claude Code used another model than the one you chose.", "Claude Code đã dùng mô hình khác với mô hình bạn chọn.").into());
+        }
+        let other = self.effort.zip(run.effort.as_deref()).is_some_and(|(wish, effort)| wish != effort);
+        (effort_ignored || other).then(|| tr!("Claude Code used another effort than the one you chose.", "Claude Code đã dùng mức suy nghĩ khác với mức bạn chọn.").into())
+    }
+}
+
+fn capitalized(word: &str) -> String {
+    word[..1].to_uppercase() + &word[1..]
+}
+
 /// Blocking. Reads transcript.md and shots/, writes recap.md in the meeting's language: `language`, or the one named by
 /// `other` when it is neither of the two. `on_text` gets streamed text.
-/// Starts a new Claude session and remembers its id in the folder for `chat`.
-pub fn recap(dir: &Path, language: Lang, other: Option<&str>, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<()> {
+/// Starts a new Claude session and remembers its id in the folder for `chat`. `imported`: the meeting comes from a file.
+/// When `wish` is refused, Claude Code writes the recap as it likes and the run has a note.
+/// `again` is called when it starts over for that. The recap from before is back when this fails. If the app dies
+/// meanwhile, `put_back_recap` does it.
+#[allow(clippy::too_many_arguments)]
+pub fn recap(
+    dir: &Path,
+    language: Lang,
+    other: Option<&str>,
+    imported: bool,
+    glossary: &str,
+    wish: Wish,
+    cancel: &Cancel,
+    again: &mut dyn FnMut(),
+    on_text: &mut dyn FnMut(&str),
+) -> Result<Run> {
     if !dir.join("transcript.md").is_file() {
         bail!(tr!("This meeting has no transcript.md yet.", "Buổi họp này chưa có transcript.md."));
     }
     let path = dir.join("recap.md");
+    // Left by a run whose recap could not be put back, on a full disk for one: what is in the folder is a part of that run.
+    put_back_recap(dir).context(not_restored())?;
     let before = snapshot(&path);
-    let session = new_session_id();
+    match &before {
+        Some((_, old)) => keep_recap(dir, old).context(tr!("Could not keep a copy of the earlier recap", "Không giữ được bản sao của biên bản cũ"))?,
+        None => drop_kept_recap(dir),
+    }
     let title = title(dir, language);
-    let prompt = prompt::recap(&title, dir, language, other, glossary);
+    let prompt = prompt::recap(&title, dir, language, other, imported, glossary);
     let guard = guard::Guard::recap(dir)?;
-    let id = format!("--session-id={session}");
-    let run = cli::run(dir, &[&id, "--name", &title], &prompt, cancel, on_text);
+    let mut write = |flags: &[&str]| {
+        let session = new_session_id();
+        let id = format!("--session-id={session}");
+        let run = cli::run(dir, &[&[id.as_str(), "--name", title.as_str()], flags].concat(), &prompt, cancel, on_text);
+        (session, run)
+    };
+    let flags = wish.flags();
+    let (mut session, mut run) = write(&flags);
+    let mut note = None;
+    if let Err(RunError::Failed { refused: Some(why), .. }) = run
+        && !flags.is_empty()
+    {
+        note = Some(wish.refused(why));
+        again();
+        (session, run) = write(&[]);
+    }
     // Whatever the outcome, and before anything of ours is saved. A failure is reported once the old recap is safe.
     let restored = guard.restore();
     let after = snapshot(&path);
@@ -146,7 +235,12 @@ pub fn recap(dir: &Path, language: Lang, other: Option<&str>, glossary: &str, ca
 
     let failure = match run {
         Ok(done) if written => {
-            return restored.and(save_session(dir, done.session_id.as_deref().filter(|s| is_uuid(s)).unwrap_or(&session)));
+            drop_kept_recap(dir);
+            restored?;
+            let ignored = done.effort_ignored;
+            let (_, mut run) = keep_session(dir, &session, done)?;
+            run.note = note.or_else(|| wish.unmet(&run, ignored));
+            return Ok(run);
         }
         Ok(done) => anyhow!(trf!(
             "Claude finished but did not write recap.md. {}",
@@ -156,26 +250,70 @@ pub fn recap(dir: &Path, language: Lang, other: Option<&str>, glossary: &str, ca
         Err(error) => error.into_user_error(),
     };
     // A half-finished rewrite must not replace the recap the user already had.
-    if let Some((_, old)) = before
-        && after.is_none_or(|(_, new)| new != old)
-    {
-        fs::write(&path, old).context(tr!("Could not restore the earlier recap", "Không khôi phục được biên bản cũ"))?;
+    match before {
+        Some((_, old)) if after.is_none_or(|(_, new)| new != old) => {
+            put_back_recap(dir).context(not_restored())?;
+        }
+        _ => drop_kept_recap(dir),
     }
     restored?;
     Err(failure)
 }
 
-/// Blocking: one chat turn, continuing the meeting's session. Returns the answer. Text, tool steps and requests
+/// `<data>/previous/<meeting>.md`: the recap that is being replaced, where Claude cannot write.
+fn kept_recap(dir: &Path) -> Option<PathBuf> {
+    let mut name = dir.file_name()?.to_os_string();
+    name.push(".md");
+    Some(dir.parent()?.parent()?.join("previous").join(name))
+}
+
+fn keep_recap(dir: &Path, text: &[u8]) -> Result<()> {
+    let kept = kept_recap(dir).context("meeting folder")?;
+    fs::create_dir_all(kept.parent().context("meeting folder")?)?;
+    // Whole or not at all: a half copy must never be put back.
+    let part = kept.with_extension("part");
+    let written = fs::File::create(&part).and_then(|mut f| f.write_all(text).and_then(|()| f.sync_all()));
+    let kept = written.and_then(|()| fs::rename(&part, kept));
+    if kept.is_err() {
+        let _ = fs::remove_file(part);
+    }
+    Ok(kept?)
+}
+
+fn drop_kept_recap(dir: &Path) {
+    if let Some(kept) = kept_recap(dir) {
+        let _ = fs::remove_file(kept);
+    }
+}
+
+fn not_restored() -> &'static str {
+    tr!("Could not restore the earlier recap", "Không khôi phục được biên bản cũ")
+}
+
+/// Puts the recap from before a run back, if that is still to be done; false when it is not. The copy is moved, which
+/// takes no space on the disk, and stays where it is when that fails.
+pub fn put_back_recap(dir: &Path) -> Result<bool> {
+    let Some(kept) = kept_recap(dir).filter(|k| k.is_file()) else { return Ok(false) };
+    let path = dir.join("recap.md");
+    if path.is_dir() {
+        guard::set_aside(dir, Path::new("recap.md"))?;
+    }
+    fs::rename(kept, path)?;
+    Ok(true)
+}
+
+/// Blocking: one chat turn, continuing the meeting's session. Returns the answer and what it took. Text, tool steps and requests
 /// arrive through `on_event`; replies to requests are read from `answers`. Errors are for the user.
 /// `language` is the one of the two nearer to the meeting's.
 pub fn chat(
     dir: &Path,
     language: Lang,
+    imported: bool,
     turn: &Turn,
     control: &Control,
     answers: &Receiver<(String, Answer)>,
     on_event: &mut dyn FnMut(Event),
-) -> Result<String> {
+) -> Result<(String, Run)> {
     let guard = guard::Guard::chat(dir)?;
     let run = (|| {
         // Only a session made for Desktop is carried on: older ones are locked to editing the recap.
@@ -188,20 +326,23 @@ pub fn chat(
         }
         let id = new_session_id();
         let title = title(dir, language);
-        let text = prompt::new_chat(recap_lang::get(), language, &title, turn.text);
+        let text = prompt::new_chat(recap_lang::get(), language, imported, &title, turn.text);
         let new = format!("--session-id={id}");
         let run = protocol::run(dir, &[&new, "--name", &title], &text, turn, control, answers, on_event);
         (id, run)
     })();
     let restored = guard.restore();
-    let answer = finish_chat(dir, &run.0, run.1);
+    let answer = run.1.map_err(RunError::into_user_error).and_then(|done| keep_session(dir, &run.0, done));
     restored.and(answer)
 }
 
-fn finish_chat(dir: &Path, id: &str, run: Result<cli::Done, RunError>) -> Result<String> {
-    let done = run.map_err(RunError::into_user_error)?;
-    save_session(dir, done.session_id.as_deref().filter(|s| is_uuid(s)).unwrap_or(id))?;
-    Ok(done.text)
+/// Remembers the session of a run that succeeded, and returns its text and what it took.
+fn keep_session(dir: &Path, asked: &str, mut done: cli::Done) -> Result<(String, Run)> {
+    let id = done.session_id.take().filter(|s| is_uuid(s)).unwrap_or_else(|| asked.to_string());
+    save_session(dir, &id)?;
+    let text = std::mem::take(&mut done.text);
+    let record = config_dir().map(|config| project(dir, &config).join(format!("{id}.jsonl")));
+    Ok((text, done.run(record.as_deref())))
 }
 
 fn snapshot(path: &Path) -> Option<(SystemTime, Vec<u8>)> {
@@ -224,8 +365,22 @@ fn session_file(dir: &Path) -> Option<PathBuf> {
 /// What runs for this meeting left outside its folder: Claude Code's own record of the conversation, the session id,
 /// and files the guard set aside. Deleting a meeting deletes these too.
 pub fn traces(dir: &Path) -> Vec<PathBuf> {
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".claude")));
-    traces_in(dir, config.as_deref())
+    traces_in(dir, config_dir().as_deref())
+}
+
+fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".claude")))
+}
+
+/// Where Claude Code records what is said in a folder: named after it, with a dash for everything but ASCII letters and digits.
+fn project(dir: &Path, config: &Path) -> PathBuf {
+    let real = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let name: String = real
+        .to_string_lossy()
+        .encode_utf16()
+        .map(|c| char::from_u32(c.into()).filter(char::is_ascii_alphanumeric).unwrap_or('-'))
+        .collect();
+    config.join("projects").join(name)
 }
 
 fn traces_in(dir: &Path, config: Option<&Path>) -> Vec<PathBuf> {
@@ -238,15 +393,9 @@ fn traces_in(dir: &Path, config: Option<&Path>) -> Vec<PathBuf> {
     let guards = fs::read_dir(data.join("guard")).into_iter().flatten().flatten();
     found.extend(guards.filter(|e| e.file_name().to_str().is_some_and(|n| n == name || n.starts_with(&kept))).map(|e| e.path()));
     if let Some(config) = config {
-        // Claude Code names a project after its folder, with a dash for everything but ASCII letters and digits.
-        let real = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let project: String = real
-            .to_string_lossy()
-            .encode_utf16()
-            .map(|c| char::from_u32(c.into()).filter(char::is_ascii_alphanumeric).unwrap_or('-'))
-            .collect();
-        found.push(config.join("projects").join(project));
+        found.push(project(dir, config));
     }
+    found.extend(kept_recap(dir));
     found.retain(|p| fs::symlink_metadata(p).is_ok());
     found
 }

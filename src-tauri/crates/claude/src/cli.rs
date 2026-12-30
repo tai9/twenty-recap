@@ -1,5 +1,6 @@
 //! Finding the CLI, starting it with a clean environment and reading its stream-json output.
 use crate::Cancel;
+use crate::meter::{Meter, Run};
 use anyhow::anyhow;
 use recap_lang::{tr, trf};
 use serde_json::Value;
@@ -190,11 +191,47 @@ pub fn logged_in(bin: &Path, cwd: &Path) -> bool {
 pub struct Done {
     pub text: String,
     pub session_id: Option<String>,
+    meter: Meter,
+    result: Value,
+    /// The CLI said that it does not know the effort, and went on without.
+    pub effort_ignored: bool,
+}
+
+impl Done {
+    /// `record`: Claude Code's own record of the session.
+    pub fn run(self, record: Option<&Path>) -> Run {
+        self.meter.finish(&self.result, record)
+    }
 }
 
 pub enum RunError {
     Cancelled,
-    Failed { message: String, session_lost: bool },
+    Failed { message: String, session_lost: bool, refused: Option<Refused> },
+}
+
+/// What stood in the way of the model or effort that was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The CLI is too old for the flag.
+    Flag,
+    Model,
+    Effort,
+}
+
+/// Nothing but a plain no to the flags counts: a limit, the network or the sign-in would stop the next run just the same.
+fn refused(result: &Value, no_such_model: bool, stderr: &str) -> Option<Refused> {
+    if result.is_null() {
+        // "error: unknown option '--effort'"
+        let flag = |l: &str| l.starts_with("error:") && (l.contains("--model") || l.contains("--effort"));
+        return stderr.lines().any(flag).then_some(Refused::Flag);
+    }
+    let text = result["result"].as_str().unwrap_or_default().to_lowercase();
+    let no_access = ["issue with the selected model", "to enable this model"].iter().any(|t| text.contains(t))
+        || text.contains("is not available with the") && text.contains("plan");
+    if no_such_model || no_access {
+        return Some(Refused::Model);
+    }
+    (result["api_error_status"] == 400 && text.contains("effort")).then_some(Refused::Effort)
 }
 
 impl RunError {
@@ -207,7 +244,7 @@ impl RunError {
 }
 
 fn failed(message: impl Into<String>) -> RunError {
-    RunError::Failed { message: message.into(), session_lost: false }
+    RunError::Failed { message: message.into(), session_lost: false, refused: None }
 }
 
 /// Kills the CLI however the run ends, so an early return or a panic in a callback leaves nothing behind. What a
@@ -282,6 +319,8 @@ pub struct Stream {
     pub text: String,
     new_block: bool,
     pub result: Option<Value>,
+    meter: Meter,
+    no_such_model: bool,
 }
 
 impl Stream {
@@ -311,7 +350,11 @@ impl Stream {
                 }
             }
             Some("result") => self.result = Some(value.take()),
-            _ => return Some(value),
+            _ => {
+                self.meter.message(&value);
+                self.no_such_model |= value["error"] == "model_not_found";
+                return Some(value);
+            }
         }
         None
     }
@@ -399,14 +442,15 @@ impl Process {
     pub fn outcome(self, mut stream: Stream, on_text: &mut dyn FnMut(&str)) -> Result<Done, RunError> {
         let _ = self.errors_closed.recv_timeout(Duration::from_secs(1));
         let result = stream.result.unwrap_or_default();
+        let stderr = String::from_utf8_lossy(&self.errors.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
         if result["is_error"].as_bool() == Some(false) {
             if stream.text.is_empty() {
                 stream.text = result["result"].as_str().unwrap_or_default().to_owned();
                 on_text(&stream.text);
             }
-            return Ok(Done { text: stream.text, session_id: result["session_id"].as_str().map(str::to_owned) });
+            let session_id = result["session_id"].as_str().map(str::to_owned);
+            return Ok(Done { text: stream.text, session_id, meter: stream.meter, result, effort_ignored: stderr.contains("Unknown --effort value") });
         }
-        let stderr = String::from_utf8_lossy(&self.errors.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
         let reason = result["result"]
             .as_str()
             .or_else(|| result["errors"][0].as_str())
@@ -417,7 +461,8 @@ impl Process {
             && (result["startup_failure_reason"] == "resume_target_not_found"
                 || reason.contains("No conversation found")
                 || stderr.contains("No conversation found"));
-        Err(RunError::Failed { message: explain(reason), session_lost })
+        let refused = refused(&result, stream.no_such_model, &stderr);
+        Err(RunError::Failed { message: explain(reason), session_lost, refused })
     }
 }
 

@@ -22,6 +22,9 @@ pub struct App {
     pub models: ModelFolders,
     pub languages: Downloads,
     pub recording: Mutex<Slot>,
+    /// The one import of a file that can run at a time.
+    pub import: Mutex<Option<crate::import::Import>>,
+    pub import_ended: Condvar,
     /// Signalled whenever `recording` or `transcribing` changes.
     pub changed: Condvar,
     /// Transcripts being finished and copies being made in the background: quitting waits for them.
@@ -73,6 +76,8 @@ impl App {
             models,
             languages: Downloads::default(),
             recording: Mutex::new(Slot::Idle),
+            import: Mutex::default(),
+            import_ended: Condvar::new(),
             changed: Condvar::new(),
             transcribing: Mutex::new(0),
             claude: Mutex::default(),

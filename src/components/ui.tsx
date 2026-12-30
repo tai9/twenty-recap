@@ -14,7 +14,7 @@ export function Button({ look = "quiet", className = "", ...props }: ComponentPr
     <button
       type="button"
       {...props}
-      className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-lg whitespace-nowrap transition-colors active:translate-y-px disabled:opacity-50 ${BUTTON[look]} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-lg whitespace-nowrap transition-colors active:translate-y-px disabled:opacity-50 aria-disabled:opacity-50 ${BUTTON[look]} ${className}`}
     />
   );
 }
@@ -38,8 +38,10 @@ export function ErrorNote({ title, message, onRetry, onClose, children }: {
 }
 
 /** In-place confirmation. Focus starts on the safe choice; Esc takes it. */
-export function Confirm({ title, body, confirm, cancel = t.common.cancel, busy, onConfirm, onCancel }: {
+export function Confirm({ title, body, confirm, cancel = t.common.cancel, busy, onConfirm, onCancel, children }: {
   title: string; body: string; confirm: string; cancel?: string; busy?: boolean; onConfirm: () => void; onCancel: () => void;
+  /** Choices to make first. */
+  children?: ReactNode;
 }) {
   const safe = useRef<HTMLButtonElement>(null);
   useEffect(() => safe.current?.focus(), []);
@@ -54,7 +56,8 @@ export function Confirm({ title, body, confirm, cancel = t.common.cancel, busy, 
         <p className="font-semibold">{title}</p>
         <p className="text-ink-2">{body}</p>
       </div>
-      <div className="flex gap-2">
+      {children && <div className="w-full">{children}</div>}
+      <div className={`flex gap-2 ${children ? "w-full justify-end" : ""}`}>
         <Button ref={safe} onClick={onCancel} disabled={busy}>{cancel}</Button>
         <Button look="strong" onClick={onConfirm} disabled={busy}>{confirm}</Button>
       </div>

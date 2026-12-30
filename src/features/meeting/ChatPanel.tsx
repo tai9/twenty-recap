@@ -100,11 +100,11 @@ export function ChatPanel({ detail, state, claude, onJump, onError, onResize }: 
         {view !== "hidden" && (detail.recap || error) && (
           <div className="mb-4"><ConnectClaude view={view} setup={setup} relogin={claude === "ready"} className="bg-page" /></div>
         )}
-        {!settled && <p className="text-ink-2">{detail.status === "recapping" ? t.chat.waitRecap : t.chat.waitTranscript}</p>}
+        {!settled && <p className="mb-3 text-ink-2">{detail.status === "recapping" ? t.chat.waitRecap : t.chat.waitTranscript}</p>}
         {settled && empty && claude === "ready" && (
           <>
             <p className="text-base leading-snug font-semibold">{t.chat.emptyTitle}</p>
-            <p className="mt-1 text-ink-2">{t.chat.emptyBody}</p>
+            <p className="mt-1 text-ink-2">{t.chat.emptyBody(detail.mediaKind)}</p>
             <ul className="mt-4 space-y-1.5">
               {t.chat.suggestions.map((text) => (
                 <li key={text}>
@@ -119,7 +119,7 @@ export function ChatPanel({ detail, state, claude, onJump, onError, onResize }: 
             m.role === "user" ? (
               <UserTurn key={i} text={m.text} attachments={m.attachments} />
             ) : (
-              <AssistantTurn key={i} meetingId={detail.id} text={m.text} steps={m.steps} files={m.files} shots={detail.shots} onJump={onJump} onError={onError} />
+              <AssistantTurn key={i} meetingId={detail.id} text={m.text} steps={m.steps} files={m.files} run={m.run} shots={detail.shots} onJump={onJump} onError={onError} />
             ),
           )}
           {showAsked && <UserTurn text={asked.text} attachments={asked.attachments} />}

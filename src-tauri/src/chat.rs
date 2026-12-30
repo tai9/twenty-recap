@@ -1,11 +1,12 @@
 //! The in-app chat: one full Claude Code turn at a time per meeting, with its steps and requests kept for the UI.
 use crate::applog::report;
 use crate::files;
-use crate::logic::{chat_outcome, is_processing, model_alias, permission_mode};
+use crate::logic::{chat_outcome, claude_run, is_processing, model_alias, permission_mode};
 use crate::state::{self, App, emit, lock};
+use crate::stopwatch::Stopwatch;
 use anyhow::{Context, Result, anyhow, bail};
 use recap_claude::{Answer, Control, Event, Request, Turn};
-use recap_core::model::{ChatMessage, ChatMode, ChatModel, ChatStep, Settings, StepStatus};
+use recap_core::model::{ChatMessage, ChatMode, ChatModel, ChatStep, Meeting, Settings, StepStatus};
 use recap_lang::{Lang, tr, trf};
 use serde::Deserialize;
 use serde_json::json;
@@ -44,6 +45,8 @@ pub struct Live {
     pub requests: Vec<Request>,
     pub steps: Vec<ChatStep>,
     pub text: String,
+    /// Paused while Claude waits for the user.
+    watch: Stopwatch,
 }
 
 fn message(role: &str, text: String) -> ChatMessage {
@@ -95,25 +98,27 @@ pub fn send(app: &AppHandle, id: &str, text: String, options: Options) -> Result
     }
 
     let (sender, answers) = std::sync::mpsc::channel();
-    let live = Live { answers: sender, requests: Vec::new(), steps: Vec::new(), text: String::new() };
+    let live = Live { answers: sender, requests: Vec::new(), steps: Vec::new(), text: String::new(), watch: Stopwatch::start() };
     lock(&state.live).insert(id.to_string(), live);
     let control = Control { cancel, allowed: lock(&state.allowed).entry(id.to_string()).or_default().clone() };
-    let (app, id) = (app.clone(), id.to_string());
+    let app = app.clone();
     let (model, mode) = (model_alias(options.model), permission_mode(options.mode));
     thread::spawn(move || {
         let turn = Turn { text: &prompt, model, mode };
-        run(&app, &id, &dir, Lang::from_locale(&meeting.language), &turn, &control, &answers);
+        run(&app, &meeting, &dir, &turn, &control, &answers);
     });
     Ok(())
 }
 
-fn run(app: &AppHandle, id: &str, dir: &Path, language: Lang, turn: &Turn, control: &Control, answers: &Receiver<(String, Answer)>) {
-    let state = state::get(app);
+fn run(app: &AppHandle, meeting: &Meeting, dir: &Path, turn: &Turn, control: &Control, answers: &Receiver<(String, Answer)>) {
+    let (state, id) = (state::get(app), meeting.id.as_str());
+    let language = Lang::from_locale(&meeting.language);
     let recap = std::fs::read(dir.join("recap.md")).ok();
     let before = files::snapshot(dir);
-    let result = recap_claude::chat(dir, language, turn, control, answers, &mut |event| on_event(app, &state, id, event));
+    let result = recap_claude::chat(dir, language, meeting.imported_at.is_some(), turn, control, answers, &mut |event| on_event(app, &state, id, event));
 
     let live = lock(&state.live).remove(id);
+    let seconds = live.as_ref().map(|l| l.watch.seconds());
     let (requests, mut steps, mut text) = live.map(|l| (l.requests, l.steps, l.text)).unwrap_or_default();
     for request in requests {
         closed(app, id, request.id());
@@ -123,12 +128,15 @@ fn run(app: &AppHandle, id: &str, dir: &Path, language: Lang, turn: &Turn, contr
         step.status = StepStatus::Error;
         emit(app, "chat:step", json!({ "meetingId": id, "step": step }));
     }
-    if let Ok(answer) = &result {
-        text.clone_from(answer);
-    }
+    let (failure, measured) = match result {
+        Ok((answer, run)) => {
+            text = answer;
+            (None, seconds.map(|s| claude_run(s, run)))
+        }
+        Err(e) => (Some(format!("{e:#}")), None),
+    };
     let files = files::changed(&before, dir);
     let answered = !text.trim().is_empty() || !steps.is_empty() || !files.is_empty();
-    let failure = result.err().map(|e| format!("{e:#}"));
     if let Some(e) = failure.as_ref().filter(|_| !state.stopped(id)) {
         report("chat failed", e);
     }
@@ -136,7 +144,7 @@ fn run(app: &AppHandle, id: &str, dir: &Path, language: Lang, turn: &Turn, contr
     let (keep, mut error) = chat_outcome(failure, state.stopped(id), answered);
     if keep {
         let mut reply = message("assistant", text);
-        (reply.steps, reply.files) = (steps, files);
+        (reply.steps, reply.files, reply.run) = (steps, files, measured);
         if let Err(e) = state.store.append_chat(id, &reply) {
             error = Some(trf!("Could not save the answer: {e:#}", "Không lưu được câu trả lời: {e:#}"));
         }
@@ -183,11 +191,15 @@ fn on_event(app: &AppHandle, state: &App, id: &str, event: Event) {
         }
         Event::Ask(request) => {
             live.requests.push(request.clone());
+            live.watch.pause();
             drop(chats);
             emit(app, "chat:request", json!({ "meetingId": id, "request": request }));
         }
         Event::Closed(request_id) => {
             live.requests.retain(|r| r.id() != request_id);
+            if live.requests.is_empty() {
+                live.watch.go_on();
+            }
             drop(chats);
             closed(app, id, &request_id);
         }

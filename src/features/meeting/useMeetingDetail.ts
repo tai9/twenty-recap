@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type MeetingDetail } from "../../api";
+import { api, type MeetingDetail, type RecapEffort, type RecapModel } from "../../api";
 import { errorText } from "../../lib/errors";
 import { useApiEvent, useWindowFocus } from "../../lib/hooks";
 import { linesOf } from "../../lib/remark";
@@ -71,7 +71,13 @@ export function useMeetingDetail(id: string) {
     await refetch();
   };
 
-  return { detail, error, progress, chat, before, refetch, runRecap };
+  const rewriteRecap = async (model: RecapModel, effort: RecapEffort) => {
+    setProgress("");
+    await api.rewriteRecap(id, model, effort);
+    await refetch();
+  };
+
+  return { detail, error, progress, chat, before, refetch, runRecap, rewriteRecap };
 }
 
 export type MeetingState = ReturnType<typeof useMeetingDetail>;

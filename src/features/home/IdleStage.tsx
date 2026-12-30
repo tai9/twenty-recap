@@ -95,14 +95,14 @@ export function IdleStage({ status, statusError, refresh, starting, error, onRec
   const small = view !== "hidden" && view !== "connected";
 
   return (
-    <div className={`flex w-full max-w-sm flex-col items-center ${small ? "gap-4" : "gap-6"}`}>
+    <div className={`flex w-full max-w-sm flex-col items-center ${small ? "gap-4" : "gap-6 [@media(max-height:660px)]:gap-4.5"}`}>
       <button
         type="button"
         ref={recordButton}
         disabled={starting}
         aria-haspopup={fixed && !missing(fixed) ? undefined : "dialog"}
         onClick={record}
-        className={`wide flex size-48 shrink-0 flex-col items-center justify-center gap-3 rounded-full bg-signal text-xl font-semibold text-white transition-[background-color,transform] duration-200 ease-out hover:scale-[1.03] hover:bg-signal-hover focus-visible:outline-offset-4 active:scale-[0.97] ${small ? "[@media(max-height:760px)]:size-36" : ""}`}
+        className={`wide flex size-48 shrink-0 flex-col items-center justify-center gap-3 rounded-full bg-signal text-xl font-semibold text-white transition-[background-color,transform] duration-200 ease-out hover:scale-[1.03] hover:bg-signal-hover focus-visible:outline-offset-4 active:scale-[0.97] ${small ? "[@media(max-height:760px)]:size-36" : "[@media(max-height:660px)]:size-40"}`}
       >
         {starting ? <Bars /> : <span className="size-6 rounded-full bg-white" />}
         {starting ? t.home.starting : t.home.record}

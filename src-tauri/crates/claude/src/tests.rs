@@ -56,9 +56,9 @@ const NEW_ID: &str = "11111111-2222-4333-8444-555555555555";
 const OLD_ID: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const OK: &str = r#"echo '{"type":"result","is_error":false,"result":"xong","session_id":"11111111-2222-4333-8444-555555555555"}'"#;
 
-fn run_recap(fake: &Fake) -> (Result<()>, String) {
+fn run_recap(fake: &Fake) -> (Result<Run>, String) {
     let mut text = String::new();
-    let result = recap(&fake.dir, Lang::Vi, None, "Supabase", &Cancel::default(), &mut |t| text.push_str(t));
+    let result = recap(&fake.dir, Lang::Vi, None, false, "Supabase", Wish::default(), &Cancel::default(), &mut || {}, &mut |t| text.push_str(t));
     (result, text)
 }
 
@@ -104,6 +104,237 @@ exit 1"#;
     assert!(!fake.dir.join("claude.json").exists());
 }
 
+/// What a turn with `effort` in Claude Code's own record prints and leaves behind.
+fn measured(config: &Path, dir: &Path, message: &str, effort: &str) -> String {
+    let project = project(dir, config);
+    fs::create_dir_all(&project).unwrap();
+    let entry = format!(r#"{{"type":"assistant","effort":"{effort}","message":{{"id":"{message}"}}}}"#);
+    let record = project.join(format!("{NEW_ID}.jsonl"));
+    format!(
+        r#"echo '{{"type":"assistant","message":{{"id":"{message}","model":"claude-opus-5-6","content":[{{"type":"tool_use","id":"r1","name":"Read","input":{{"file_path":"shots/00-00-05.jpg"}}}}]}}}}'
+echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"r1"}}]}}}}'
+echo '{entry}' >> '{}'
+echo '{{"type":"result","is_error":false,"result":"xong","session_id":"{NEW_ID}","usage":{{"input_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3,"output_tokens":4}}}}'"#,
+        record.display()
+    )
+}
+
+#[test]
+fn a_recap_and_an_answer_say_what_they_were_made_with() {
+    let fake = Fake::new("measured", "");
+    let config = fake.root.join("config");
+    let before = std::env::var_os("CLAUDE_CONFIG_DIR");
+    // SAFETY: `fake` holds LOCK.
+    unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", &config) };
+    let script = |body: String| {
+        let path = fake.root.join("claude");
+        let head: String = fs::read_to_string(&path).unwrap().lines().take(3).map(|l| format!("{l}\n")).collect();
+        fs::write(&path, head + &body + "\n").unwrap();
+    };
+    script(format!("echo x > recap.md\n{}", measured(&config, &fake.dir, "m1", "medium")));
+    let recap = run_recap(&fake).0;
+    script(measured(&config, &fake.dir, "m2", "high"));
+    let (_send, answers) = std::sync::mpsc::channel();
+    let turn = Turn { text: "?", model: None, mode: "acceptEdits" };
+    let answer = chat(&fake.dir, Lang::Vi, false, &turn, &Control::default(), &answers, &mut |_| {});
+    // SAFETY: as above.
+    match before {
+        Some(value) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", value) },
+        None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
+    }
+    let run = |effort: &str| Run {
+        model: Some("claude-opus-5-6".into()),
+        effort: Some(effort.into()),
+        tokens: Some(Tokens { input: 1, cache_read: 2, cache_write: 3, output: 4 }),
+        screenshots: 1,
+        note: None,
+    };
+    assert_eq!(recap.unwrap(), run("medium"));
+    assert_eq!(answer.unwrap(), ("xong".to_string(), run("high")));
+}
+
+const SONNET_LOW: Wish = Wish { model: Some("sonnet"), effort: Some("low") };
+
+/// Runs a rewrite with `wish`. `refusal` is what the CLI does when it is given a model or effort.
+fn wished(name: &str, wish: Wish, refusal: &str) -> (Fake, Result<Run>) {
+    let fake = Fake::new(name, &format!("case \"$*\" in *--model*|*--effort*) {refusal} ;; esac\nprintf new > recap.md\n{OK}"));
+    fs::write(fake.dir.join("recap.md"), "old").unwrap();
+    let result = recap(&fake.dir, Lang::En, None, false, "", wish, &Cancel::default(), &mut || fs::write(fake.root.join("again"), "x").unwrap(), &mut |_| {});
+    assert!(!kept_recap(&fake.dir).unwrap().exists(), "the copy is only for a run");
+    (fake, result)
+}
+
+#[test]
+fn a_recap_is_written_with_the_model_and_effort_of_the_users_choice() {
+    for (wish, flags) in [
+        (Wish::default(), None),
+        (Wish { effort: None, ..SONNET_LOW }, Some("--model sonnet")),
+        (Wish { model: None, ..SONNET_LOW }, Some("--effort low")),
+        (SONNET_LOW, Some("--model sonnet --effort low")),
+    ] {
+        let (fake, result) = wished("wish", wish, ":");
+        assert_eq!(result.unwrap().note, None);
+        let args = fake.read("args");
+        assert_eq!(args.lines().count(), 1, "{args}");
+        match flags {
+            Some(flags) => assert!(args.trim_end().ends_with(flags), "{args}"),
+            None => assert!(!args.contains("--model") && !args.contains("--effort"), "{args}"),
+        }
+    }
+}
+
+#[test]
+fn a_choice_that_is_refused_is_dropped_and_said() {
+    let result = |text: &str, status: u16| format!(r#"echo '{{"type":"result","is_error":true,"api_error_status":{status},"result":"{text}"}}'; exit 1"#);
+    let unknown = r#"echo '{"type":"assistant","error":"model_not_found","message":{"model":"<synthetic>","content":[]}}'; "#;
+    for (refusal, note) in [
+        ("echo \"error: unknown option '--effort'\" >&2; exit 1".to_string(), "Update Claude Code"),
+        (result("There is an issue with the selected model (sonnet).", 404), "cannot use Sonnet"),
+        (unknown.to_string() + &result("Something new", 404), "cannot use Sonnet"),
+        (result("Claude Sonnet is not available with the Claude Pro plan.", 400), "cannot use Sonnet"),
+        (result("API Error: 400 This model does not support the effort parameter.", 400), "does not offer the effort"),
+    ] {
+        let (fake, result) = wished("refused", SONNET_LOW, &refusal);
+        let said = result.unwrap().note.unwrap();
+        assert!(said.contains(note), "{said}");
+        assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "new");
+        assert_eq!(fake.read("again"), "x");
+        let args = fake.read("args");
+        let runs: Vec<&str> = args.lines().collect();
+        assert!(runs.len() == 2 && runs[0].contains("--model") && !runs[1].contains("--model") && !runs[1].contains("--effort"), "{args}");
+        // The first run may have left a session of that name.
+        let id = |run: &str| run.split("--session-id=").nth(1).unwrap()[..36].to_string();
+        assert_ne!(id(runs[0]), id(runs[1]));
+    }
+}
+
+#[test]
+fn any_other_trouble_does_not_start_a_second_run() {
+    for (text, status) in [("You've hit your weekly limit for Sonnet", 429), ("Not logged in. Please run /login", 401), ("Unable to connect to API (ENOTFOUND)", 0), ("Overloaded", 529), ("API Error: 400 bad request", 400)] {
+        let text = text.replace('\'', "");
+        let (fake, result) = wished("trouble", SONNET_LOW, &format!(r#"printf half > recap.md; echo '{{"type":"result","is_error":true,"api_error_status":{status},"result":"{text}"}}'; exit 1"#));
+        assert!(result.is_err());
+        assert_eq!(fake.read("args").lines().count(), 1, "{text}");
+        assert!(!fake.root.join("again").exists());
+        assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "old");
+    }
+    let (fake, result) = wished("trouble-offline", SONNET_LOW, "echo 'getaddrinfo ENOTFOUND api.anthropic.com' >&2; exit 1");
+    assert!(result.is_err() && fake.read("args").lines().count() == 1);
+}
+
+#[test]
+fn a_choice_that_was_taken_but_not_followed_is_said() {
+    let answer = |model: &str| format!(r#"echo '{{"type":"assistant","message":{{"id":"m","model":"{model}","content":[]}}}}'"#);
+    for (output, note) in [
+        ("echo \"Warning: Unknown --effort value 'low' - ignoring it and using the default effort.\" >&2".to_string(), Some("another effort")),
+        (answer("claude-opus-5-6"), Some("another model")),
+        (answer("claude-sonnet-5-6"), None),
+        // As another provider may call it.
+        (answer("arn:aws:bedrock:x/y"), None),
+    ] {
+        let (fake, result) = wished("unmet", SONNET_LOW, &output);
+        let said = result.unwrap().note;
+        assert!(said.as_deref().unwrap_or_default().contains(note.unwrap_or_default()) && said.is_some() == note.is_some(), "{said:?}");
+        assert_eq!(fake.read("args").lines().count(), 1);
+    }
+    let run = Run { effort: Some("medium".into()), ..Default::default() };
+    assert!(SONNET_LOW.unmet(&run, false).unwrap().contains("another effort"));
+    assert_eq!(Wish::default().unmet(&run, false), None);
+}
+
+#[test]
+fn stopping_the_second_run_also_brings_the_old_recap_back() {
+    let body = format!("case \"$*\" in *--model*) echo \"error: unknown option '--model'\" >&2; exit 1 ;; esac\nprintf half > recap.md\n{}\nsleep 30", delta("a"));
+    let fake = Fake::new("stop-second", &body);
+    fs::write(fake.dir.join("recap.md"), "old").unwrap();
+    let cancel = Cancel::default();
+    let other = cancel.clone();
+    let error = recap(&fake.dir, Lang::En, None, false, "", SONNET_LOW, &cancel, &mut || {}, &mut |_| other.cancel()).unwrap_err();
+    assert_eq!(error.to_string(), "Stopped");
+    assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "old");
+}
+
+#[test]
+fn the_old_recap_outlives_the_app() {
+    // What is on the disk halfway through is all a crash leaves.
+    let fake = Fake::new("crash", &format!("printf half > recap.md\ncp ../../previous/{MEETING}.md ../seen\n{OK}"));
+    fs::write(fake.dir.join("recap.md"), "old").unwrap();
+    run_recap(&fake).0.unwrap();
+    assert_eq!(fake.read("seen"), "old");
+    assert!(!put_back_recap(&fake.dir).unwrap(), "nothing to put back after a run that ended");
+    assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "half");
+
+    keep_recap(&fake.dir, b"old").unwrap();
+    assert!(traces(&fake.dir).contains(&kept_recap(&fake.dir).unwrap()), "goes with the meeting");
+    assert!(put_back_recap(&fake.dir).unwrap());
+    assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "old");
+    assert!(!put_back_recap(&fake.dir).unwrap());
+}
+
+/// The run fails and leaves a `recap.md` that nothing can replace.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_kept_recap_is_never_replaced_by_what_a_failed_restore_left() {
+    let fake = Fake::new("stuck", "printf half > recap.md; chflags uchg recap.md; exit 1");
+    let recap = fake.dir.join("recap.md");
+    let kept = || fs::read_to_string(kept_recap(&fake.dir).unwrap()).unwrap_or_default();
+    fs::write(&recap, "old").unwrap();
+    for _ in 0..2 {
+        // The second time it is not even tried: the old one has to be back first.
+        let error = format!("{:#}", run_recap(&fake).0.unwrap_err());
+        assert!(error.starts_with("Could not restore the earlier recap"), "{error}");
+        assert_eq!((fs::read_to_string(&recap).unwrap().as_str(), kept().as_str()), ("half", "old"));
+        assert_eq!(fake.read("args").lines().count(), 1);
+    }
+    std::process::Command::new("chflags").arg("nouchg").arg(&recap).status().unwrap();
+    fs::write(fake.root.join("claude"), "#!/bin/sh\ncat recap.md > ../seen\nprintf half > recap.md\nexit 1\n").unwrap();
+    run_recap(&fake).0.unwrap_err();
+    assert_eq!(fake.read("seen"), "old", "put back before the run");
+    assert_eq!((fs::read_to_string(&recap).unwrap().as_str(), kept().as_str()), ("old", ""));
+    // Something that is no file at all is in its place.
+    fs::write(fake.root.join("claude"), "#!/bin/sh\nrm recap.md\nmkdir recap.md\nexit 1\n").unwrap();
+    run_recap(&fake).0.unwrap_err();
+    assert_eq!(fs::read_to_string(&recap).unwrap(), "old");
+}
+
+/// `hdiutil create -size 30m -fs APFS -volname full /tmp/full.dmg`, attach it, then `FULL=/Volumes/full`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs FULL, a small volume"]
+fn a_full_disk_does_not_cost_the_old_recap() {
+    let full = PathBuf::from(std::env::var_os("FULL").unwrap());
+    // Holds LOCK and is the CLI; the meeting is on the small disk. It writes 100 MB at most, in case FULL is not small.
+    let fake = Fake::new("full", "printf half > recap.md\nhead -c 100000000 /dev/zero > ../../fill 2>/dev/null\nhead -c 1000000 /dev/zero >> recap.md 2>/dev/null\nexit 1");
+    let dir = full.join("meetings").join(MEETING);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("transcript.md"), "[00:01] a\n").unwrap();
+    let old = "An old recap. ".repeat(5_000);
+    fs::write(dir.join("recap.md"), &old).unwrap();
+    let run = || format!("{:#}", recap(&dir, Lang::En, None, false, "", Wish::default(), &Cancel::default(), &mut || {}, &mut |_| {}).unwrap_err());
+    for _ in 0..2 {
+        println!("{}", run());
+        assert!(fs::write(full.join("more"), vec![1; 100_000]).is_err(), "the disk is not full");
+        let recap = fs::read_to_string(dir.join("recap.md")).unwrap();
+        let kept = fs::read_to_string(kept_recap(&dir).unwrap()).unwrap_or_default();
+        println!("recap.md {} bytes, kept {} bytes", recap.len(), kept.len());
+        assert!(recap == old || kept == old);
+    }
+    drop(fake);
+    fs::remove_file(full.join("fill")).unwrap();
+    put_back_recap(&dir).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("recap.md")).unwrap(), old);
+}
+
+#[test]
+fn after_a_rewrite_the_chat_goes_on_from_the_new_recap() {
+    let fake = Fake::new("rewrite-chat", &format!("printf x >> recap.md\n{OK}"));
+    save_session(&fake.dir, OLD_ID).unwrap();
+    run_recap(&fake).0.unwrap();
+    run_turn(&fake, &Control::default(), "acceptEdits", |_| None).0.unwrap();
+    let args = fake.read("args");
+    assert!(args.lines().last().unwrap().contains(&format!("--resume={NEW_ID}")), "{args}");
+}
+
 #[test]
 fn a_crash_without_a_result_reports_stderr() {
     let fake = Fake::new("stderr", "head -c 200000 /dev/zero | tr '\\0' 'x' >&2\necho >&2\necho 'getaddrinfo ENOTFOUND api.anthropic.com' >&2\nexit 1");
@@ -118,7 +349,7 @@ fn cancel_kills_the_process() {
     let cancel = Cancel::default();
     let other = cancel.clone();
     let started = Instant::now();
-    let error = recap(&fake.dir, Lang::Vi, None, "", &cancel, &mut |_| other.cancel()).unwrap_err().to_string();
+    let error = recap(&fake.dir, Lang::Vi, None, false, "", Wish::default(), &cancel, &mut || {}, &mut |_| other.cancel()).unwrap_err().to_string();
     assert_eq!(error, "Stopped");
     assert!(started.elapsed() < Duration::from_secs(10));
     let pid = fake.read("pid");
@@ -216,7 +447,7 @@ fn run_turn(fake: &Fake, control: &Control, mode: &str, answer: impl Fn(&Request
     let (send, answers) = std::sync::mpsc::channel();
     let mut events = Vec::new();
     let turn = Turn { text: "--help là gì?", model: None, mode };
-    let result = chat(&fake.dir, Lang::Vi, &turn, control, &answers, &mut |event| {
+    let result = chat(&fake.dir, Lang::Vi, false, &turn, control, &answers, &mut |event| {
         if let Event::Ask(request) = &event
             && let Some(a) = answer(request)
         {
@@ -224,7 +455,7 @@ fn run_turn(fake: &Fake, control: &Control, mode: &str, answer: impl Fn(&Request
         }
         events.push(event);
     });
-    (result, events)
+    (result.map(|(text, _)| text), events)
 }
 
 fn ask(id: &str, tool: &str, input: &str) -> String {
@@ -339,7 +570,7 @@ fn stopping_while_a_request_waits_ends_the_turn_and_the_process() {
     let (_send, answers) = std::sync::mpsc::channel();
     let turn = Turn { text: "x", model: None, mode: "manual" };
     let started = Instant::now();
-    let result = chat(&fake.dir, Lang::Vi, &turn, &control, &answers, &mut |event| {
+    let result = chat(&fake.dir, Lang::Vi, false, &turn, &control, &answers, &mut |event| {
         if matches!(event, Event::Ask(_)) {
             control.cancel.cancel();
         }
@@ -443,7 +674,7 @@ fn only_known_models_and_modes_reach_the_command_line() {
     let (_send, answers) = std::sync::mpsc::channel();
     for (model, mode) in [("--dangerously-skip-permissions", "bypassPermissions"), ("opus", "auto")] {
         let turn = Turn { text: "x", model: Some(model), mode };
-        chat(&fake.dir, Lang::Vi, &turn, &Control::default(), &answers, &mut |_| {}).unwrap();
+        chat(&fake.dir, Lang::Vi, false, &turn, &Control::default(), &answers, &mut |_| {}).unwrap();
     }
     let args = fake.read("args");
     let lines: Vec<&str> = args.lines().collect();
@@ -495,7 +726,7 @@ fn a_cancelled_recap_run_is_cleaned_up_too() {
     meeting_files(&fake.dir);
     let cancel = Cancel::default();
     let other = cancel.clone();
-    recap(&fake.dir, Lang::Vi, None, "", &cancel, &mut |_| other.cancel()).unwrap_err();
+    recap(&fake.dir, Lang::Vi, None, false, "", Wish::default(), &cancel, &mut || {}, &mut |_| other.cancel()).unwrap_err();
     assert_app_files_are_intact(&fake.dir);
     assert!(!fake.dir.join("export.csv").exists());
 }

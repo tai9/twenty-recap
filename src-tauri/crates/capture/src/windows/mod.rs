@@ -4,6 +4,7 @@
 //! - clock: queues a tick ten times a second and keeps the computer awake;
 //! - session: owns the video file and does everything in `shared::session`.
 mod displays;
+pub mod media;
 mod movie;
 mod screen;
 mod sound;

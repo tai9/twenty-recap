@@ -584,7 +584,14 @@ pub fn spawn(app: AppHandle) {
 
 /// What an update has to wait for, as a text for the user.
 pub fn busy(state: &App) -> Option<&'static str> {
-    // In the order the work of a meeting moves on, so that nothing slips through between two looks.
+    // In the order the work of a meeting moves on, so that nothing slips through between two looks. An import comes
+    // first: it also outlasts a recording that made it pause.
+    if lock(&state.import).is_some() {
+        return Some(tr!(
+            "A file is being imported. Install the update when that is done.",
+            "Đang nhập một tệp. Hãy cài bản cập nhật sau khi nhập xong."
+        ));
+    }
     if !matches!(*lock(&state.recording), Slot::Idle) {
         return Some(tr!(
             "A meeting is being recorded. Install the update when the recording has ended.",

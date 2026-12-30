@@ -76,6 +76,57 @@ public func recapStop(_ handle: UnsafeMutableRawPointer, _ error: UnsafeMutableP
     return attempt(error) { try capture.stop() } ?? -1
 }
 
+// MARK: - Files
+
+@_cdecl("recap_media_info")
+public func recapMediaInfo(_ path: UnsafePointer<CChar>, _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> UnsafeMutablePointer<CChar>? {
+    attempt(error) { strdup(String(decoding: try JSONEncoder().encode(try Media(url(path)).info), as: UTF8.self)) } ?? nil
+}
+
+/// `copy`: also written as an M4A file, or null.
+@_cdecl("recap_sound_open")
+public func recapSoundOpen(_ path: UnsafePointer<CChar>, _ copy: UnsafePointer<CChar>?, _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> UnsafeMutableRawPointer? {
+    attempt(error) { Unmanaged.passRetained(try Sound(try Media(url(path)), copy: copy.map(url))).toOpaque() }
+}
+
+/// Hands over 16 kHz samples through `receive`. 1: there may be more, 0: the end, -1: an error.
+@_cdecl("recap_sound_next")
+public func recapSoundNext(
+    _ handle: UnsafeMutableRawPointer, _ context: UnsafeMutableRawPointer?, _ receive: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<Float>?, Int) -> Void,
+    _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> Int32 {
+    let sound = Unmanaged<Sound>.fromOpaque(handle).takeUnretainedValue()
+    guard let more = attempt(error, { try sound.next() != nil }) else { return -1 }
+    receive(context, sound.pcm, sound.pcm.count)
+    return more ? 1 : 0
+}
+
+/// Closes the copy and releases the handle.
+@_cdecl("recap_sound_close")
+public func recapSoundClose(_ handle: UnsafeMutableRawPointer) {
+    let sound = Unmanaged<Sound>.fromOpaque(handle).takeRetainedValue()
+    sound.cancel()
+    sound.close()
+}
+
+public typealias GoOnCallback = @convention(c) (UnsafeMutableRawPointer?, Double) -> Bool
+
+@_cdecl("recap_media_screenshots")
+public func recapMediaScreenshots(
+    _ path: UnsafePointer<CChar>, _ dir: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?, _ goOn: @escaping GoOnCallback,
+    _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> Bool {
+    attempt(error) { try Media(url(path)).screenshots(in: url(dir)) { goOn(context, $0) } } != nil
+}
+
+@_cdecl("recap_media_convert")
+public func recapMediaConvert(
+    _ path: UnsafePointer<CChar>, _ to: UnsafePointer<CChar>, _ context: UnsafeMutableRawPointer?, _ goOn: @escaping GoOnCallback,
+    _ error: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
+) -> Bool {
+    attempt(error) { try Media(url(path)).convert(to: url(to)) { goOn(context, $0) } } != nil
+}
+
 // MARK: - Synthetic source, for the tests: a Session without ScreenCaptureKit, on a clock that starts at 0.
 
 @_cdecl("recap_session_new")

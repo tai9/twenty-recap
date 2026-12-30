@@ -1,8 +1,8 @@
-//! Live transcription of the two audio tracks with tinyasr's full-context pass.
+//! Transcription with tinyasr's full-context pass: of the two tracks of a recording while it runs, and of a file.
 use crate::echo::letters_per_word;
 use crate::languages::{Language, ModelFolders};
 use crate::model::{Segment, Speaker};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use recap_lang::{tr, trf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -31,15 +31,8 @@ impl Transcriber {
         glossary: &str,
         on_segment: impl Fn(Segment) + Send + Sync + 'static,
     ) -> Result<Self> {
-        let (file, code) = (folders.require(language)?, language.model_code);
-        let failed = |e: String| {
-            anyhow!(trf!("Could not load the speech model {}: {e}", "Không tải được mô hình nhận dạng giọng nói {}: {e}", file.display()))
-        };
-        let models = Models::load_file(&file, folders.vad())
-            .map_err(|e| failed(e.to_string()))?;
-        // Fail here, not in a worker, if this model cannot recognize the language.
-        Transcription::new(&models, code, DEFAULT_BEAM).map_err(failed)?;
-        let models = Arc::new(models);
+        let code = language.model_code;
+        let models = Arc::new(load(folders, language)?);
         let terms = Arc::new(terms(glossary));
         let on_segment: OnSegment = Arc::new(on_segment);
         let track = |speaker| -> Result<Track> {
@@ -57,7 +50,7 @@ impl Transcriber {
     pub fn push(&self, speaker: Speaker, pcm: &[f32]) {
         let track = match speaker {
             Speaker::Me => &self.me,
-            Speaker::Others => &self.others,
+            Speaker::Others | Speaker::Unknown => &self.others,
         };
         // Fails only if the worker died; `finish` reports that.
         let _ = track.audio.send(pcm.to_vec());
@@ -75,25 +68,64 @@ impl Transcriber {
     }
 }
 
-fn recognize(models: &Models, code: &str, terms: &[String], speaker: Speaker, audio: Receiver<Vec<f32>>, on_segment: &dyn Fn(Segment)) {
-    let Ok(mut t) = Transcription::new(models, code, DEFAULT_BEAM) else { return };
+fn load(folders: &ModelFolders, language: &Language) -> Result<Models> {
+    let file = folders.require(language)?;
+    let failed = |e: String| {
+        anyhow!(trf!("Could not load the speech model {}: {e}", "Không tải được mô hình nhận dạng giọng nói {}: {e}", file.display()))
+    };
+    let models = Models::load_file(&file, folders.vad()).map_err(|e| failed(e.to_string()))?;
+    // Fail here, not in a worker, if this model cannot recognize the language.
+    Transcription::new(&models, language.model_code, DEFAULT_BEAM).map_err(failed)?;
+    Ok(models)
+}
+
+/// Transcribes one track on this thread as fast as it can, with everyone in it as `Speaker::Unknown`. `audio` gives the
+/// next 16 kHz mono samples, None at the end; it is only asked for more once the last ones are dealt with.
+pub fn transcribe(
+    folders: &ModelFolders,
+    language: &Language,
+    glossary: &str,
+    mut audio: impl FnMut() -> Result<Option<Vec<f32>>>,
+    on_segment: impl Fn(Segment),
+) -> Result<()> {
+    let mut models = load(folders, language)?;
+    models.set_threads(std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4));
+    let mut t = open(&models, language.model_code, &terms(glossary)).context("transcription")?;
+    while let Some(pcm) = audio()? {
+        t.push(&pcm);
+        report(&mut t, Speaker::Unknown, &on_segment);
+    }
+    t.finish();
+    report(&mut t, Speaker::Unknown, &on_segment);
+    Ok(())
+}
+
+fn open<'m>(models: &'m Models, code: &str, terms: &[String]) -> Option<Transcription<'m>> {
+    let mut t = Transcription::new(models, code, DEFAULT_BEAM).ok()?;
     let phrases: Vec<&str> = terms.iter().map(String::as_str).collect();
     t.set_context_phrases(&phrases, 0.0); // 0: the library's default score
-    let report = |t: &mut Transcription| {
-        while let Some(words) = t.next() {
-            if let Some(s) = segment(speaker, &words) {
-                on_segment(s);
-            }
+    Some(t)
+}
+
+/// Hands over the sentences that are finished.
+fn report(t: &mut Transcription, speaker: Speaker, on_segment: &dyn Fn(Segment)) {
+    while let Some(words) = t.next() {
+        if let Some(s) = segment(speaker, &words) {
+            on_segment(s);
         }
-    };
+    }
+}
+
+fn recognize(models: &Models, code: &str, terms: &[String], speaker: Speaker, audio: Receiver<Vec<f32>>, on_segment: &dyn Fn(Segment)) {
+    let Some(mut t) = open(models, code, terms) else { return };
     while let Ok(pcm) = audio.recv() {
         t.push(&pcm);
         // Catch up on what queued while decoding before looking for the next sentence.
         audio.try_iter().for_each(|more| t.push(&more));
-        report(&mut t);
+        report(&mut t, speaker, on_segment);
     }
     t.finish();
-    report(&mut t);
+    report(&mut t, speaker, on_segment);
 }
 
 fn terms(glossary: &str) -> Vec<String> {

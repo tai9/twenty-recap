@@ -172,9 +172,9 @@ fn new_folder(parent: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Copies what the user would want: video, transcript, recap, screenshots and the files Claude made.
+/// Copies what the user would want: video or sound, transcript, recap, screenshots and the files Claude made.
 fn copy(meeting: &Path, to: &Path, with_recap: bool) -> Result<()> {
-    let mut found: Vec<PathBuf> = ["video.mp4", "transcript.md"].map(PathBuf::from).into();
+    let mut found: Vec<PathBuf> = ["video.mp4", "audio.m4a", "transcript.md"].map(PathBuf::from).into();
     if with_recap {
         found.push("recap.md".into());
         found.extend(files::snapshot(meeting).into_keys().filter(|f| f != Path::new("capture.log")));
@@ -185,8 +185,8 @@ fn copy(meeting: &Path, to: &Path, with_recap: bool) -> Result<()> {
     for file in found {
         let (from, to) = (meeting.join(&file), to.join(&file));
         let Ok(meta) = fs::symlink_metadata(&from) else { continue };
-        // The video and the screenshots no longer change once they are there.
-        let fixed = file == Path::new("video.mp4") || file.starts_with("shots");
+        // The video, the sound and the screenshots no longer change once they are there.
+        let fixed = [Path::new("video.mp4"), Path::new("audio.m4a")].contains(&file.as_path()) || file.starts_with("shots");
         let done = fixed && fs::metadata(&to).is_ok_and(|t| t.len() == meta.len());
         if !meta.is_file() || done {
             continue;
@@ -200,6 +200,7 @@ fn copy(meeting: &Path, to: &Path, with_recap: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use recap_core::model::MediaKind;
 
     fn meeting(title: &str) -> Meeting {
         Meeting {
@@ -210,7 +211,11 @@ mod tests {
             status: MeetingStatus::Ready,
             error: None,
             has_video: true,
+            has_audio: false,
+            media_kind: MediaKind::Video,
+            imported_at: None,
             language: "vi".into(),
+            measured: Default::default(),
         }
     }
 
@@ -248,12 +253,12 @@ mod tests {
         fs::create_dir_all(from.join("shots")).unwrap();
         fs::create_dir_all(from.join("out")).unwrap();
         fs::create_dir_all(&parent).unwrap();
-        for name in ["video.mp4", "transcript.md", "recap.md", "shots/00-00-01.jpg", "out/a.xlsx", "meeting.json", "chat.json", "capture.log", ".renamed"] {
+        for name in ["video.mp4", "audio.m4a", "transcript.md", "recap.md", "shots/00-00-01.jpg", "out/a.xlsx", "meeting.json", "chat.json", "capture.log", ".renamed"] {
             fs::write(from.join(name), name).unwrap();
         }
         let to = new_folder(&parent, "x").unwrap();
         copy(&from, &to, false).unwrap();
-        assert!(to.join("video.mp4").is_file() && !to.join("recap.md").exists());
+        assert!(to.join("video.mp4").is_file() && to.join("audio.m4a").is_file() && !to.join("recap.md").exists());
 
         fs::write(from.join("transcript.md"), "TRANSCRIPT.MD").unwrap();
         copy(&from, &to, true).unwrap();
