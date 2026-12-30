@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  After the download: <a href="#on-a-mac">3 steps on a Mac</a> · <a href="#on-windows">2 steps on Windows</a>
+  After the download: <a href="#on-a-mac">2 steps on a Mac</a> · <a href="#on-windows">2 steps on Windows</a>
 </p>
 
 <p align="center">
@@ -91,14 +91,12 @@ Accuracy differs a lot by language. The author of tinyasr, the speech recognitio
 - **Your own words.** Add people, projects and jargon once, under **Names and terms** in Settings, to help get them
   spelled right.
 - **Saved where you want.** Choose a folder once and every recording lands there: video, transcript, recap, screenshots.
+- **Updates in one click.** The app tells you when there is a new version, and installs it only when you say so.
 
 ## Install
 
-The first time you open it, your computer will warn you. Apple and Microsoft do that for every app that is not signed with
-a paid certificate, and Twenty Recap does not have one yet. Download it only from this page. To check your copy, compare
-its SHA-256 with the one in the [release notes](https://github.com/tai9/twenty-recap/releases/latest).
-
-The pictures below are simplified drawings, with the button to click circled in red.
+Download it only from this page. To check your copy, compare its SHA-256 with the one in the
+[release notes](https://github.com/tai9/twenty-recap/releases/latest). The pictures below are simplified drawings.
 
 ### On a Mac
 
@@ -112,24 +110,15 @@ You need macOS 15 or later and Apple silicon (M1 or newer).
   <img src="docs/images/en/install-mac-1-drag-light.png" alt="Drawing: the Twenty Recap icon with an arrow to the Applications folder" width="560">
 </picture></p>
 
-**2. Open it from Applications. macOS says it could not verify the app: click Done.**
-
-<p><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/install-mac-2-done-dark.png">
-  <img src="docs/images/en/install-mac-2-done-light.png" alt="Drawing of the macOS message “Twenty Recap” Not Opened, with the Done button circled, not Move to Trash" width="560">
-</picture></p>
-
-**3. Go to System Settings > Privacy & Security, scroll down to Security, click Open Anyway, and confirm.**
-
-<p><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/install-mac-3-open-anyway-dark.png">
-  <img src="docs/images/en/install-mac-3-open-anyway-light.png" alt="Drawing of the Security section: “Twenty Recap” was blocked to protect your Mac, with the Open Anyway button circled" width="560">
-</picture></p>
+**2. Open it from Applications.** The first time, macOS asks if you want to open an app downloaded from the Internet: click
+**Open**.
 
 ### On Windows
 
 You need Windows 10 (version 2004 or later) or Windows 11, 64-bit (x64).
 **[Download TwentyRecap-Setup.exe](https://github.com/tai9/twenty-recap/releases/latest/download/TwentyRecap-Setup.exe)**.
+
+Windows may warn you the first time, because the installer is not signed with a paid certificate yet.
 
 **1. Open the file.** If your browser holds it back, choose to keep it. You do not need administrator rights.
 
@@ -177,9 +166,11 @@ your account. There is no Twenty Recap server, account or subscription.
 | Transcript | Made on your computer. Sent to Anthropic when Claude writes the recap or answers in the chat. |
 | Screenshots | Taken of the whole recorded screen, so a notification can be in one. Claude opens those it needs, which sends them to Anthropic. |
 | Language files | Downloaded from GitHub the first time you choose a language that does not come with the app. Nothing about the meeting is sent. |
+| Update check | Shortly after it starts and then about once a day, the app asks GitHub for the newest version. Nothing about your meetings is sent. To switch it off, turn off **Check automatically** in Settings. |
 | Logs | Stay on your computer. They hold error codes, not what was said. |
 
-- Writing the recap starts by itself when you press stop. If Claude is not connected, nothing is sent.
+- Writing the recap starts by itself when you press stop. If Claude is not connected, nothing from the
+  meeting is sent.
 - The app has no analytics and no telemetry. [Anthropic's terms](https://www.anthropic.com/legal) for your plan apply to
   what Claude receives.
 - Everything lives in `~/Library/Application Support/com.twentylabs.recap/` on a Mac and
@@ -228,8 +219,12 @@ misheard.
 <details>
 <summary><b>How do I update?</b></summary><br>
 
-The app does not update itself. Download the new version and install it over the old one; your meetings stay. On a Mac,
-until the app is signed, each update asks you to allow the app and its permissions again.
+When there is a new version, a notice appears at the foot of your list of meetings. **What's new** shows the changes, and
+**Update and restart** installs it. Nothing is installed before you click, and never during a recording. You can also
+press **Check for updates** in Settings. Your meetings stay.
+
+Versions 0.2.1 and older cannot update themselves: download 0.3.0 and install it over the old one, once. On a Mac you then
+have to allow recording again.
 </details>
 
 <details>
@@ -257,8 +252,9 @@ scripts/build-mac.sh                  # on a Mac: TwentyRecap.dmg
 pnpm models && pnpm tauri build       # on Windows: the installer
 ```
 
-The Mac disk image ends up in `src-tauri/target/release/bundle/dmg/`. It is signed ad-hoc, so macOS asks for the
-permissions again after each rebuild. The top of the script says how to sign and notarize it.
+The Mac disk image ends up in `src-tauri/target/release/bundle/dmg/`. You need no keys: without the
+maintainer's, it is signed ad-hoc, so macOS asks for the permissions again after each rebuild. The top of the script says
+how to sign and notarize it with your own.
 
 To work on the app, or only on its interface with made-up data, see [CONTRIBUTING.md](CONTRIBUTING.md). It has the other
 commands, a map of the folders, and what to do before a pull request. Issues and pull requests are welcome.

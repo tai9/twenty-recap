@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  Tải xong: <a href="#trên-mac">3 bước trên Mac</a> · <a href="#trên-windows">2 bước trên Windows</a>
+  Tải xong: <a href="#trên-mac">2 bước trên Mac</a> · <a href="#trên-windows">2 bước trên Windows</a>
 </p>
 
 <p align="center">
@@ -92,14 +92,13 @@ công bố [tỉ lệ sai của từng thứ tiếng](https://dkaraush.github.io
   ít bị viết sai hơn.
 - **Lưu vào chỗ bạn chọn.** Chọn thư mục một lần, từ đó mọi bản ghi đều được chép vào: video, transcript, biên bản, ảnh
   màn hình.
+- **Cập nhật bằng một nút.** Có bản mới thì app báo, và chỉ cài khi bạn bấm.
 
 ## Cài đặt
 
-Lần đầu mở app, máy sẽ cảnh báo. Apple và Microsoft làm vậy với mọi app chưa ký bằng chứng chỉ trả phí, và Twenty Recap
-chưa có chứng chỉ đó. Chỉ nên tải app từ trang này. Muốn kiểm tra file đã tải, hãy so mã SHA-256 của nó với mã trong
+Chỉ nên tải app từ trang này. Muốn kiểm tra file đã tải, hãy so mã SHA-256 của nó với mã trong
 [ghi chú phát hành](https://github.com/tai9/twenty-recap/releases/latest).
-
-Các hình dưới đây là hình vẽ đơn giản hoá, nút cần bấm được khoanh đỏ.
+Các hình dưới đây là hình vẽ đơn giản hoá.
 
 ### Trên Mac
 
@@ -113,24 +112,14 @@ Cần macOS 15 trở lên và chip Apple (M1 trở đi).
   <img src="docs/images/vi/install-mac-1-drag-light.png" alt="Hình vẽ: biểu tượng Twenty Recap và mũi tên chỉ sang thư mục Applications" width="560">
 </picture></p>
 
-**2. Mở app trong Applications. macOS báo không xác minh được app: bấm Xong (Done).**
-
-<p><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/vi/install-mac-2-done-dark.png">
-  <img src="docs/images/vi/install-mac-2-done-light.png" alt="Hình vẽ thông báo “Twenty Recap” chưa được mở của macOS, nút Xong được khoanh đỏ, không bấm Chuyển vào Thùng rác" width="560">
-</picture></p>
-
-**3. Vào Cài đặt hệ thống > Quyền riêng tư & Bảo mật, cuộn xuống phần Bảo mật, bấm Vẫn mở (Open Anyway) rồi xác nhận.**
-
-<p><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/vi/install-mac-3-open-anyway-dark.png">
-  <img src="docs/images/vi/install-mac-3-open-anyway-light.png" alt="Hình vẽ phần Bảo mật: “Twenty Recap” đã bị chặn để bảo vệ máy Mac của bạn, nút Vẫn mở được khoanh đỏ" width="560">
-</picture></p>
+**2. Mở app trong Applications.** Lần đầu, macOS hỏi có muốn mở ứng dụng tải về từ internet không: bấm **Mở** (Open).
 
 ### Trên Windows
 
 Cần Windows 10 (bản 2004 trở lên) hoặc Windows 11, 64-bit (x64).
 **[Tải TwentyRecap-Setup.exe](https://github.com/tai9/twenty-recap/releases/latest/download/TwentyRecap-Setup.exe)**.
+
+Lần đầu mở, Windows có thể cảnh báo vì bộ cài chưa được ký bằng chứng chỉ trả phí.
 
 **1. Mở file vừa tải.** Nếu trình duyệt chặn file, hãy chọn giữ lại. Không cần quyền quản trị.
 
@@ -179,9 +168,11 @@ Recap không có máy chủ, không cần tạo tài khoản, không thu phí.
 | Transcript | Làm trên máy bạn. Được gửi tới Anthropic khi Claude viết biên bản hoặc trả lời trong khung chat. |
 | Ảnh màn hình | Chụp toàn bộ màn hình đang ghi, nên có thể dính cả thông báo hiện lên. Claude mở những ảnh nó cần, và ảnh đó được gửi tới Anthropic. |
 | File ngôn ngữ | Tải từ GitHub khi bạn chọn lần đầu một thứ tiếng chưa có sẵn trong app. Không gửi đi thông tin gì về cuộc họp. |
+| Kiểm tra bản mới | Sau khi mở ít giây, rồi khoảng mỗi ngày một lần, app hỏi GitHub xem có bản mới không. Không gửi gì về cuộc họp của bạn. Muốn tắt, hãy tắt **Tự động kiểm tra** trong Cài đặt. |
 | Nhật ký lỗi | Ở lại máy bạn. Chỉ có mã lỗi, không có nội dung cuộc họp. |
 
-- Khi bạn bấm dừng, việc viết biên bản tự bắt đầu. Nếu chưa kết nối Claude thì không có gì được gửi đi.
+- Khi bạn bấm dừng, việc viết biên bản tự bắt đầu. Nếu chưa kết nối Claude thì không có gì về cuộc
+  họp được gửi đi.
 - App không thu thập số liệu sử dụng. Những gì Claude nhận được sẽ theo
   [điều khoản của Anthropic](https://www.anthropic.com/legal) cho gói bạn dùng.
 - Mọi thứ nằm trong `~/Library/Application Support/com.twentylabs.recap/` trên Mac và `%APPDATA%\com.twentylabs.recap\`
@@ -229,8 +220,12 @@ nhầm.
 <details>
 <summary><b>Cập nhật thế nào?</b></summary><br>
 
-App không tự cập nhật. Hãy tải bản mới và cài đè lên bản cũ, các cuộc họp vẫn còn. Trên Mac, khi app chưa được ký, mỗi lần
-cập nhật bạn phải cho phép mở app và cấp quyền lại.
+Khi có bản mới, một thông báo hiện ở cuối danh sách cuộc họp. Bấm **Có gì mới** để xem thay đổi, bấm **Cập nhật và mở lại**
+để cài. App không cài gì trước khi bạn bấm, và không bao giờ cài khi đang ghi. Bạn cũng có thể bấm **Kiểm tra bản mới**
+trong Cài đặt. Các cuộc họp vẫn còn.
+
+Bản 0.2.1 trở về trước không tự cập nhật được: hãy tải 0.3.0 và cài đè lên bản cũ, chỉ một lần này. Trên Mac, sau đó bạn
+phải cấp lại quyền ghi.
 </details>
 
 <details>
@@ -258,8 +253,9 @@ scripts/build-mac.sh                  # trên Mac: TwentyRecap.dmg
 pnpm models && pnpm tauri build       # trên Windows: bộ cài
 ```
 
-File cho Mac nằm trong `src-tauri/target/release/bundle/dmg/`. File này được ký ad-hoc, nên sau mỗi lần build macOS sẽ hỏi
-quyền lại. Cách ký và notarize được ghi ở đầu script.
+File cho Mac nằm trong `src-tauri/target/release/bundle/dmg/`. Bạn không cần khoá nào: không có khoá của
+người bảo trì thì file được ký ad-hoc, nên sau mỗi lần build macOS sẽ hỏi quyền lại. Cách ký và notarize bằng chứng chỉ của
+bạn được ghi ở đầu script.
 
 Muốn sửa app, hoặc chỉ sửa giao diện với dữ liệu mẫu, hãy xem [CONTRIBUTING.md](CONTRIBUTING.md) (tiếng Anh): các lệnh
 khác, cấu trúc thư mục và những việc cần làm trước khi gửi pull request. Rất hoan nghênh issue và pull request.

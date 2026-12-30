@@ -38,6 +38,9 @@ pnpm tauri dev
 `pnpm tauri dev` signs nothing, so on a Mac it needs no certificate. `pnpm tauri build` does sign, and the configuration
 names a certificate you may not have: use `scripts/build-mac.sh`, or put `APPLE_SIGNING_IDENTITY=-` in front.
 
+You need no keys. Without the maintainer's, `scripts/build-mac.sh` signs the app ad-hoc, and neither build script makes the
+files the app updates itself with.
+
 ## Where things are
 
 ```
@@ -51,7 +54,7 @@ src-tauri/crates/
   core/                 languages, transcription, echo removal, storage
   claude/               runs Claude Code, permissions, setup
   lang/                 English or Vietnamese for the texts that come from Rust
-scripts/                builds, speech models, bundled licences
+scripts/                builds, releases, speech models, bundled licences
 ```
 
 ## Before a pull request
