@@ -128,9 +128,15 @@ Cần macOS 15 trở lên và chip Apple (M1 trở đi).
 Cần Windows 10 (bản 2004 trở lên) hoặc Windows 11, 64-bit (x64).
 **[Tải TwentyRecap-Setup.exe](https://github.com/tai9/twenty-recap/releases/latest/download/TwentyRecap-Setup.exe)**.
 
-Lần đầu mở, Windows có thể cảnh báo vì bộ cài chưa được ký bằng chứng chỉ trả phí.
+Trình duyệt và Windows đều có thể cảnh báo, vì bộ cài chưa được ký bằng chứng chỉ trả phí và chưa có nhiều người tải.
 
-**1. Mở file vừa tải.** Nếu trình duyệt chặn file, hãy chọn giữ lại. Không cần quyền quản trị.
+**1. Nếu Microsoft Edge chặn file, bấm … cạnh file rồi bấm Keep.** Ở khung hiện ra sau đó, bấm mũi tên cạnh **Delete** rồi bấm
+**Keep anyway**. Trình duyệt khác cũng có lựa chọn tương tự. Sau đó mở file. Không cần quyền quản trị.
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/vi/install-windows-keep-anyway-dark.png">
+  <img src="docs/images/vi/install-windows-keep-anyway-light.png" alt="Hình vẽ hai thông báo của Microsoft Edge. Ở thông báo đầu, khoanh đỏ nút … rồi Keep. Ở thông báo sau, khoanh đỏ mũi tên cạnh Delete rồi Keep anyway" width="560">
+</picture></p>
 
 **2. Nếu Windows hiện "Windows protected your PC", bấm More info rồi bấm Run anyway.** Sau đó làm theo trình cài đặt. Máy
 dùng tiếng Việt sẽ hiện các dòng này bằng tiếng Việt.
