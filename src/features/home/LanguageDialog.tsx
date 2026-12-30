@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { LanguageCode, SpokenLanguage } from "../../api";
 import { Icon } from "../../components/Icon";
-import { Button, ErrorNote } from "../../components/ui";
+import { Button, ErrorNote, Progress } from "../../components/ui";
 import { findLanguage, htmlLang, loadLanguages, localName, makeReady, megabytes, searchLanguages, useLanguages } from "../../lib/languages";
 import { LANGUAGES, t } from "../../strings";
 
@@ -169,7 +169,7 @@ export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoo
               {download.error ? (
                 <ErrorNote message={download.error} onRetry={() => pick(download.language)} />
               ) : (
-                <Progress received={download.received} total={download.total} />
+                <Progress label={t.meetingLanguage.progressLabel} received={download.received} total={download.total} text={t.meetingLanguage.progress(megabytes(download.received), megabytes(download.total))} />
               )}
             </div>
             <div className="mt-5 flex justify-end">
@@ -247,17 +247,5 @@ export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoo
         )}
       </div>
     </dialog>
-  );
-}
-
-function Progress({ received, total }: { received: number; total: number }) {
-  const text = t.meetingLanguage.progress(megabytes(received), megabytes(total));
-  return (
-    <>
-      <div role="progressbar" aria-label={t.meetingLanguage.progressLabel} aria-valuemin={0} aria-valuemax={total} aria-valuenow={received} aria-valuetext={text} className="h-2 overflow-hidden rounded bg-line">
-        <div className="h-full origin-left bg-signal transition-transform duration-200 ease-out" style={{ transform: `scaleX(${total ? Math.min(1, received / total) : 0})` }} />
-      </div>
-      <p className="mt-2 text-ink-2 tabular-nums">{text}</p>
-    </>
   );
 }

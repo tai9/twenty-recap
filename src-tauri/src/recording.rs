@@ -99,6 +99,7 @@ pub fn start(app: &AppHandle, display_id: Option<u32>, language: &str) -> Result
     let language = languages::find(language)?;
     state.models.require(language)?;
     {
+        let _open = state.begin_work()?;
         let mut slot = lock(&state.recording);
         if !matches!(*slot, Slot::Idle) {
             bail!(tr!("Another recording is already running.", "Đang có một buổi ghi khác."));

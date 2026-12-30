@@ -67,6 +67,11 @@ pub fn save(app: &AppHandle, id: &str) -> Result<bool> {
             None => return Ok(false),
         },
     };
+    let _counted = {
+        let state = state::get(app);
+        let _open = state.begin_work()?;
+        Counted::new(app)
+    };
     save_to(app, id, &folder)?;
     Ok(true)
 }

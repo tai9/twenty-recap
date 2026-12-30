@@ -42,6 +42,9 @@ pub struct App {
     pub watched: Mutex<Option<(String, Option<crate::watch::Content>)>>,
     /// Serializes read-modify-write of meeting.json.
     edits: Mutex<()>,
+    pub updates: crate::update::Updates,
+    /// True once the app is being replaced by a new version. Locked before any other lock here.
+    updating: Mutex<bool>,
 }
 
 struct Run {
@@ -80,7 +83,43 @@ impl App {
             saves: Mutex::default(),
             setup: Mutex::default(),
             edits: Mutex::default(),
+            updates: Default::default(),
+            updating: Mutex::default(),
         }
+    }
+
+    /// Held while new work is entered in the books, so that an update cannot begin in between. Fails once one has.
+    pub fn begin_work(&self) -> Result<MutexGuard<'_, bool>> {
+        let updating = lock(&self.updating);
+        if *updating {
+            bail!(tr!("Twenty Recap is being updated and will open again in a moment.", "Twenty Recap đang cập nhật và sẽ mở lại ngay."));
+        }
+        Ok(updating)
+    }
+
+    /// Lets no new work start, unless some is going on: then it returns what to wait for and changes nothing.
+    pub fn close_for_update(&self) -> Option<&'static str> {
+        let mut updating = lock(&self.updating);
+        let busy = crate::update::busy(self);
+        *updating = busy.is_none() || *updating;
+        busy
+    }
+
+    /// Blocking: until no transcript is being finished and no copy being made.
+    pub fn wait_until_saved(&self) {
+        let mut running = lock(&self.transcribing);
+        while *running > 0 {
+            running = self.changed.wait(running).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// The update did not work out.
+    pub fn reopen(&self) {
+        *lock(&self.updating) = false;
+    }
+
+    pub fn claude_running(&self) -> bool {
+        !lock(&self.claude).is_empty()
     }
 
     pub fn busy(&self, id: &str) -> bool {
@@ -88,6 +127,7 @@ impl App {
     }
 
     pub fn claim(&self, id: &str) -> Result<Cancel> {
+        let _open = self.begin_work()?;
         let mut runs = lock(&self.claude);
         if runs.contains_key(id) {
             bail!(tr!("Claude is already working on this meeting. Wait for it to finish, or stop it.", "Claude đang xử lý buổi họp này, hãy đợi hoặc bấm dừng."));
@@ -254,6 +294,62 @@ mod tests {
         assert!(app.release("a"));
         app.claim("a").unwrap();
         assert!(!app.release("a"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_update_waits_for_every_kind_of_work_and_then_lets_none_start() {
+        let root = std::env::temp_dir().join(format!("recap-update-{}", std::process::id()));
+        let app = app(&root);
+        let waits_for = |what: &str| {
+            let reason = app.close_for_update().unwrap_or_default();
+            assert!(reason.contains(what), "{what}: {reason}");
+            // Refused, so the work goes on as if nothing had been asked.
+            assert!(app.begin_work().is_ok());
+        };
+        for slot in [Slot::Starting, Slot::Stopping] {
+            *lock(&app.recording) = slot;
+            waits_for("recorded");
+        }
+        *lock(&app.recording) = Slot::Idle;
+        *lock(&app.transcribing) = 1;
+        waits_for("transcribed");
+        *lock(&app.transcribing) = 0;
+        app.claim("a").unwrap();
+        waits_for("Claude is still writing");
+        app.release("a");
+        let download = app.languages.begin().unwrap();
+        waits_for("language");
+        drop(download);
+
+        assert_eq!(app.close_for_update(), None);
+        assert!(app.begin_work().is_err());
+        assert!(app.claim("a").is_err());
+        assert!(!app.busy("a"));
+        app.reopen();
+        app.claim("a").unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Whoever comes first wins, and never both.
+    #[test]
+    fn work_and_an_update_never_begin_together() {
+        let root = std::env::temp_dir().join(format!("recap-race-{}", std::process::id()));
+        let app = app(&root);
+        for _ in 0..500 {
+            let start = std::sync::Barrier::new(2);
+            let (closed, claimed) = std::thread::scope(|s| {
+                let work = s.spawn(|| {
+                    start.wait();
+                    app.claim("a").is_ok()
+                });
+                start.wait();
+                (app.close_for_update().is_none(), work.join().unwrap())
+            });
+            assert!(closed != claimed);
+            app.release("a");
+            app.reopen();
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

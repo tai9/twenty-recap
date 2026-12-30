@@ -16,6 +16,7 @@ mod quit;
 mod recording;
 mod setup;
 mod state;
+mod update;
 mod watch;
 
 use crate::applog::report;
@@ -54,6 +55,7 @@ fn setup(app: &mut tauri::App) -> anyhow::Result<()> {
     recap_core::download::clean(&downloaded);
     app.manage(state::App::new(store, data_dir, ModelFolders { bundled: models, downloaded }));
     watch::spawn(app.handle().clone());
+    update::spawn(app.handle().clone());
     Ok(())
 }
 
@@ -68,6 +70,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| Ok(setup(app).inspect_err(|e| report("start", e))?))
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
@@ -113,6 +116,10 @@ fn main() {
             commands::list_meeting_languages,
             commands::prepare_language,
             commands::cancel_language_download,
+            commands::get_update,
+            commands::check_for_update,
+            commands::install_update,
+            commands::open_download_page,
         ]);
     // Windows apps have no application menu; its close button and Alt+F4 go through `CloseRequested`.
     #[cfg(target_os = "macos")]
@@ -140,6 +147,8 @@ fn main() {
             state::get(app).languages.stop();
             // Leave no Claude process behind. An unfinished recap can be written again next time.
             state::get(app).stop_claude();
+            #[cfg(target_os = "macos")]
+            update::open_new_version(app);
         }
         _ => {}
     });

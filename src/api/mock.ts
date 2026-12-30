@@ -5,6 +5,8 @@
  * no-ask: Record starts without asking for the language.
  * last-spanish: the last meeting was in Spanish. | fixed-missing: always German, which is not on this computer.
  * download-error: the first download of a language fails halfway. | scripts: meetings in Arabic, Urdu, Japanese, Chinese and Thai.
+ * update-available | update-ready | update-busy | update-no-total: a new version. It fails with
+ * update-check-error (in Settings) | update-download-error | update-signature | update-location | update-install-error.
  * ?lang=vi shows the Vietnamese interface; what the backend says stays in English.
  * Connecting Claude succeeds by itself after a few seconds; the code "wrong" is refused.
  */
@@ -13,6 +15,7 @@ import type {
   Settings, Shot, ClaudeSetup,
 } from "./types";
 import { EN, VI, EXPORT_COMMAND, SCRIPTS, type Line } from "./mock-content";
+import { createMockUpdates } from "./mock-update";
 import { install, isInstalled, spokenLanguages } from "./mock-languages";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -98,7 +101,7 @@ export function createMockApi(): Api {
   /** Open requests, by request id; null means the turn was stopped. */
   const waiting = new Map<string, (answer: ChatAnswer | null) => void>();
   const always = new Set<string>();
-  let settings: Settings = { glossary: "PostHog\nHalden Freight\ncheckout_v2, p95, Priya Raman", videoRetentionDays: 30, chatModel: "default", chatMode: "edits", saveFolder: scenario === "saves" || scenario === "save-error" ? "/Users/demo/Documents/Meetings" : null, language: null, askLanguage: scenario !== "no-ask" && scenario !== "fixed-missing", meetingLanguage: scenario === "empty" ? null : scenario === "last-spanish" ? "es" : scenario === "fixed-missing" ? "de" : "en" };
+  let settings: Settings = { glossary: "PostHog\nHalden Freight\ncheckout_v2, p95, Priya Raman", videoRetentionDays: 30, chatModel: "default", chatMode: "edits", saveFolder: scenario === "saves" || scenario === "save-error" ? "/Users/demo/Documents/Meetings" : null, language: null, askLanguage: scenario !== "no-ask" && scenario !== "fixed-missing", meetingLanguage: scenario === "empty" ? null : scenario === "last-spanish" ? "es" : scenario === "fixed-missing" ? "de" : "en", autoUpdate: true };
   let active: MeetingDetail | null = null;
   let timer = 0;
   let stopDownload: (() => void) | null = null;
@@ -119,6 +122,8 @@ export function createMockApi(): Api {
   function emit<K extends keyof Events>(event: K, payload: Events[K]) {
     listeners.get(event)?.forEach((handler) => handler(payload as never));
   }
+  const language = () => settings.language ?? machine;
+  const { refresh: refreshUpdate, ...updates } = createMockUpdates(scenario, language, () => active !== null, (info) => emit("update:changed", info));
   const summary = ({ id, title, startedAt, durationSec, status, error, hasVideo, language }: MeetingDetail): Meeting => ({
     id, title, startedAt, durationSec, status, error, hasVideo, language,
   });
@@ -460,7 +465,7 @@ export function createMockApi(): Api {
       install(code);
     },
     cancelLanguageDownload: async () => stopDownload?.(),
-    getLanguage: async () => settings.language ?? machine,
+    getLanguage: async () => language(),
     getSettings: async () => {
       await wait(150);
       return { ...settings };
@@ -468,8 +473,11 @@ export function createMockApi(): Api {
     saveSettings: async (value) => {
       await wait(250);
       settings = { ...value };
+      refreshUpdate();
     },
     resetSettings: () => wait(250),
+
+    ...updates,
 
     fileUrl: (path) => FILES[path] ?? path,
     on: (event, handler) => {

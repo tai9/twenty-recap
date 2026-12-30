@@ -7,6 +7,7 @@ import { findLanguage, htmlLang, nativeName, useLanguages } from "../../lib/lang
 import { chooseLanguage, fixedLanguage, readSettings, resetSettings, updateSettings } from "../../lib/settings";
 import { currentLanguage, LANGUAGES, t } from "../../strings";
 import { LanguageDialog } from "../home/LanguageDialog";
+import { UpdateSettings } from "./UpdateSettings";
 
 const DAYS = [7, 14, 30, 90, 0];
 
@@ -84,7 +85,8 @@ export function SettingsScreen({ onBack, onError }: { onBack: () => void; onErro
       <header data-tauri-drag-region className="flex h-(--titlebar-h) shrink-0 items-center pr-3 pl-(--titlebar-inset)">
         <Button look="bare" autoFocus onClick={onBack}><Icon name="back" size={16} />{t.settings.back}</Button>
       </header>
-      <div className="scroll flex-1 px-6">
+      {/* relative: hidden inputs would otherwise make the window itself scroll. */}
+      <div className="scroll relative flex-1 px-6">
         <div className="mx-auto max-w-xl pt-4 pb-10">
           <div className="mb-6 flex items-baseline justify-between">
             <h1 className="wide text-2xl font-semibold">{t.settings.title}</h1>
@@ -174,6 +176,7 @@ export function SettingsScreen({ onBack, onError }: { onBack: () => void; onErro
               />
             </>
           )}
+          {(value || loadError) && <UpdateSettings auto={value && value.autoUpdate} onAuto={(autoUpdate) => change({ autoUpdate }, 0)} />}
         </div>
       </div>
     </main>

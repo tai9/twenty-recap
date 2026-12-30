@@ -522,6 +522,17 @@ mod tests {
     }
 
     #[test]
+    fn settings_from_before_the_updater_still_load_and_look_for_updates() {
+        let (t, s) = store("settings-old");
+        fs::write(t.0.join("settings.json"), r#"{"glossary":"PO","videoRetentionDays":0,"askLanguage":false}"#).unwrap();
+        let old = s.read_settings().unwrap();
+        assert_eq!((old.glossary.as_str(), old.video_retention_days, old.ask_language, old.auto_update), ("PO", 0, false, true));
+        s.update_settings(|x| x.auto_update = false).unwrap();
+        assert!(!s.read_settings().unwrap().auto_update);
+        assert!(fs::read_to_string(t.0.join("settings.json")).unwrap().contains(r#""autoUpdate": false"#));
+    }
+
+    #[test]
     fn unreadable_settings_are_never_replaced_by_a_change() {
         let (t, s) = store("settings-damaged");
         let path = t.0.join("settings.json");

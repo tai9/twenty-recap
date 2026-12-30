@@ -43,6 +43,15 @@ mod system {
         open_url(&format!("x-apple.systempreferences:com.apple.preference.security?{pane}"))
     }
 
+    /// On a disk image, or where macOS runs an app that was never moved out of Downloads.
+    #[cfg(target_os = "macos")]
+    pub fn read_only(path: &Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return true };
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        unsafe { libc::statvfs(path.as_ptr(), &mut s) != 0 || s.f_flag & libc::ST_RDONLY != 0 }
+    }
+
     #[cfg(unix)]
     pub fn free_bytes(path: &Path) -> u64 {
         use std::os::unix::ffi::OsStrExt;
@@ -144,3 +153,5 @@ mod system {
 }
 
 pub use system::{free_bytes, open, open_link_to_desktop, open_privacy_settings, open_url, reveal};
+#[cfg(target_os = "macos")]
+pub use system::read_only;

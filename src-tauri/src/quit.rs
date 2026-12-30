@@ -20,10 +20,7 @@ pub fn finish_work(app: &AppHandle) {
     if let Err(e) = recording::close(app, None, false) {
         report("quit", e);
     }
-    let mut running = lock(&state.transcribing);
-    while *running > 0 {
-        running = state.changed.wait(running).unwrap_or_else(|e| e.into_inner());
-    }
+    state.wait_until_saved();
 }
 
 pub fn request(app: &AppHandle) {

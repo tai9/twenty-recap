@@ -2,7 +2,7 @@
 use crate::logic::{is_processing, open_with_fallback, ui_language};
 use crate::state::{self, lock};
 use crate::applog::report;
-use crate::{chat, export, files, jobs, languages, os, recording, setup, watch};
+use crate::{chat, export, files, jobs, languages, os, recording, setup, update, watch};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use recap_capture::{Display, Kind, Permission};
@@ -266,11 +266,7 @@ pub async fn claude_setup_status(app: AppHandle) -> Reply<setup::Status> {
 /// Installs Claude Code if needed and signs in. Only ever run on the user's click.
 #[tauri::command]
 pub async fn setup_claude(app: AppHandle, relogin: bool) -> Reply<()> {
-    blocking(move || {
-        setup::start(&app, relogin);
-        Ok(())
-    })
-    .await
+    blocking(move || setup::start(&app, relogin)).await
 }
 
 #[tauri::command]
@@ -331,7 +327,30 @@ fn speak(app: &AppHandle, language: Lang) {
     if language != recap_lang::get() {
         recap_lang::set(language);
         setup::forget_error(app);
+        update::show(app);
     }
+}
+
+#[tauri::command]
+pub async fn get_update(app: AppHandle) -> Reply<update::Info> {
+    Ok(update::info(&app))
+}
+
+/// Looks for a new version now. What it finds, or why it could not, is in the answer.
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle) -> Reply<update::Info> {
+    Ok(update::check(&app, false).await)
+}
+
+/// Downloads the new version if needed, installs it and restarts. Fails when the app is busy.
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Reply<()> {
+    update::install(&app).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn open_download_page() -> Reply<()> {
+    blocking(update::open_download_page).await
 }
 
 /// The language the UI speaks: the user's choice, else the machine's.

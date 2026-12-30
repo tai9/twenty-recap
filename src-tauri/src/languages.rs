@@ -41,7 +41,7 @@ pub struct Downloads {
 }
 
 /// Held for as long as the download runs.
-struct Turn<'a>(&'a Downloads, Arc<AtomicBool>);
+pub struct Turn<'a>(&'a Downloads, Arc<AtomicBool>);
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
         *lock(&self.0.running) = None;
@@ -50,7 +50,7 @@ impl Drop for Turn<'_> {
 }
 
 impl Downloads {
-    fn begin(&self) -> Result<Turn<'_>> {
+    pub fn begin(&self) -> Result<Turn<'_>> {
         let mut running = lock(&self.running);
         if running.is_some() {
             bail!(tr!("Another language is being downloaded. Wait for it to finish, or cancel it.", "Đang tải một ngôn ngữ khác. Hãy đợi xong hoặc huỷ."));
@@ -58,6 +58,10 @@ impl Downloads {
         let cancel = Arc::new(AtomicBool::new(false));
         *running = Some(cancel.clone());
         Ok(Turn(self, cancel))
+    }
+
+    pub fn running(&self) -> bool {
+        lock(&self.running).is_some()
     }
 
     /// Cancels the download and waits, a few seconds at most, until it has cleaned up after itself.
@@ -77,7 +81,10 @@ pub fn prepare(app: &AppHandle, code: &str) -> Result<()> {
     if state.models.require(language).is_ok() {
         return Ok(());
     }
-    let turn = state.languages.begin()?;
+    let turn = {
+        let _open = state.begin_work()?;
+        state.languages.begin()?
+    };
     let model = language.model();
     let mut progress = |received| emit(app, "language:progress", json!({ "code": code, "received": received, "total": model.gz_bytes }));
     download::fetch(download::SOURCE, model, &state.models.downloaded, &turn.1, &mut progress)

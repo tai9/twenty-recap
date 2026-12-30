@@ -41,6 +41,10 @@ const tauriApi: Api = {
   getSettings: () => invoke("get_settings"),
   saveSettings: (settings) => invoke("save_settings", { settings }),
   resetSettings: () => invoke("reset_settings"),
+  getUpdate: () => invoke("get_update"),
+  checkForUpdate: () => invoke("check_for_update"),
+  installUpdate: () => invoke("install_update"),
+  openDownloadPage: () => invoke("open_download_page"),
   fileUrl: (path) => convertFileSrc(path),
   on: (event, handler) => {
     const pending = listen(event, (e) => handler(e.payload as never));

@@ -22,7 +22,7 @@ beforeEach(() => {
   backend.fail = false;
   backend.settings = {
     glossary: "", videoRetentionDays: 30, chatModel: "default", chatMode: "edits", saveFolder: null,
-    language: null, askLanguage: true, meetingLanguage: "en",
+    language: null, askLanguage: true, meetingLanguage: "en", autoUpdate: true,
   };
 });
 afterEach(() => setLanguage("en"));

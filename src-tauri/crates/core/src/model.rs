@@ -146,6 +146,8 @@ pub struct Settings {
     pub meeting_language: Option<String>,
     /// Whether Record asks for the meeting's language each time.
     pub ask_language: bool,
+    /// Whether the app looks for a new version by itself.
+    pub auto_update: bool,
 }
 
 /// A language this version does not know, such as one of a later version, counts as not chosen.
@@ -169,6 +171,7 @@ impl Default for Settings {
             language: None,
             meeting_language: None,
             ask_language: true,
+            auto_update: true,
         }
     }
 }

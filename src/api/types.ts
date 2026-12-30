@@ -187,6 +187,33 @@ export interface ClaudeSetup {
   canReopen: boolean;
 }
 
+/** A new version of the app. `notes` are Markdown in the language of the interface; `message` is already translated. */
+export type UpdateState =
+  /** Up to date, or not checked yet. */
+  | { kind: "idle" }
+  | { kind: "checking" }
+  | { kind: "available"; version: string; notes: string | null }
+  | { kind: "downloading"; version: string; received: number; total: number | null }
+  /** Downloaded and verified, not installed. */
+  | { kind: "ready"; version: string; notes: string | null }
+  /** The app is about to restart. */
+  | { kind: "installing"; version: string }
+  | {
+      kind: "error";
+      step: "check" | "download" | "install";
+      /** location: the app runs from the disk image or a place that cannot be written to. */
+      reason: "offline" | "signature" | "location" | "other";
+      message: string;
+      version: string | null;
+    };
+
+export interface UpdateInfo {
+  currentVersion: string;
+  /** Of the last check that got an answer. */
+  checkedAt: string | null;
+  state: UpdateState;
+}
+
 export interface Settings {
   /** Names, projects and terms, one per line or comma separated. Used by the recognizer and by Claude. */
   glossary: string;
@@ -203,6 +230,8 @@ export interface Settings {
   askLanguage: boolean;
   /** Of the last recording, or the one chosen for all. Also set by the backend when one starts. */
   meetingLanguage: LanguageCode | null;
+  /** Looks for a new version about once a day. Installing always takes a click. */
+  autoUpdate: boolean;
 }
 
 export interface Events {
@@ -218,6 +247,7 @@ export interface Events {
   "claude:done": { meetingId: string; kind: "recap" | "chat"; error: string | null };
   "claude:setup": ClaudeSetup;
   "language:progress": LanguageProgress;
+  "update:changed": UpdateInfo;
   "chat:step": { meetingId: string; step: ChatStep };
   "chat:request": { meetingId: string; request: ChatRequest };
   /** Answered, cancelled, or the turn ended. */
@@ -291,6 +321,13 @@ export interface Api {
   saveSettings(settings: Settings): Promise<void>;
   /** Starts over when the saved settings are damaged, keeping every video; does nothing when they can be read. */
   resetSettings(): Promise<void>;
+
+  getUpdate(): Promise<UpdateInfo>;
+  /** Also works with `autoUpdate` off. A failure is in the state. */
+  checkForUpdate(): Promise<UpdateInfo>;
+  /** Downloads if needed, installs and restarts. While the app is busy it stops at "ready" and rejects with the reason. */
+  installUpdate(): Promise<void>;
+  openDownloadPage(): Promise<void>;
 
   /** Turns a local path into a URL the webview can load. */
   fileUrl(path: string): string;

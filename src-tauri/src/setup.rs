@@ -94,6 +94,10 @@ impl Setup {
         Some(self.status.clone())
     }
 
+    pub fn working(&self) -> bool {
+        self.working > 0
+    }
+
     /// An error is a finished sentence: it does not outlive a change of language.
     fn forget_error(&mut self) -> Option<Status> {
         if self.status.phase != Phase::Error {
@@ -123,15 +127,16 @@ pub fn status(app: &AppHandle) -> Status {
 }
 
 /// Returns at once; progress arrives as `claude:setup` events. Does nothing while a run is going.
-pub fn start(app: &AppHandle, relogin: bool) {
+pub fn start(app: &AppHandle, relogin: bool) -> Result<()> {
     let cancel = Cancel::default();
     let (codes, received) = std::sync::mpsc::channel();
     let started = {
         let state = state::get(app);
+        let _open = state.begin_work()?;
         let mut setup = lock(&state.setup);
         setup.begin(cancel.clone(), codes).map(|id| (id, setup.status.clone()))
     };
-    let Some((id, first)) = started else { return };
+    let Some((id, first)) = started else { return Ok(()) };
     show(app, first);
     let app = app.clone();
     thread::spawn(move || {
@@ -149,6 +154,7 @@ pub fn start(app: &AppHandle, relogin: bool) {
             show(&app, status);
         }
     });
+    Ok(())
 }
 
 pub fn cancel(app: &AppHandle) {

@@ -9,6 +9,7 @@ import { LiveTranscript } from "./features/recording/LiveTranscript";
 import { RecordingStage } from "./features/recording/RecordingStage";
 import { useRecording } from "./features/recording/useRecording";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
+import { UpdateNotice } from "./features/update/UpdateNotice";
 import { errorText } from "./lib/errors";
 import { useApiEvent, useWindowFocus } from "./lib/hooks";
 import { htmlLang, nativeName, useLanguages } from "./lib/languages";
@@ -97,7 +98,10 @@ export function App() {
             {!active && <Button look="bare" disabled={recording.phase !== "idle"} onClick={() => setRoute({ name: "settings" })}><Icon name="settings" size={16} />{t.home.settings}</Button>}
           </header>
           {active ? <LiveTranscript segments={recording.segments} language={active.language} /> : (
-            <div className="scroll flex-1 px-6 pt-3 pb-6"><MeetingList onOpen={(id) => recording.phase === "idle" && setRoute({ name: "meeting", id })} /></div>
+            <>
+              <div className="scroll min-h-0 flex-1 px-6 pt-3 pb-6"><MeetingList onOpen={(id) => recording.phase === "idle" && setRoute({ name: "meeting", id })} /></div>
+              <UpdateNotice />
+            </>
           )}
         </section>
       </main>
