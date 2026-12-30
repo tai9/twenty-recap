@@ -1,99 +1,171 @@
+<p align="right"><b>English</b> · <a href="README.vi.md">Tiếng Việt</a></p>
+
 <p align="center">
-  <img src="docs/images/hero.png" alt="Twenty Recap: press record, get the minutes" width="100%">
+  <img src="docs/images/en/hero.png" alt="Twenty Recap: press record, get the recap. A finished recap is open in the app." width="100%">
 </p>
 
 <h1 align="center">Twenty Recap</h1>
 
 <p align="center">
-  <b>Press record. Hold your meeting. Press stop. Read the minutes.</b><br>
-  A free, open-source meeting recorder for macOS and Windows that transcribes on your computer and has your own Claude write it up.
+  <b>Press Record. Hold your meeting. Press Stop. Read the recap.</b><br>
+  A free, open-source meeting recorder for Mac and Windows. It understands meetings in more than 70 languages.
 </p>
 
 <p align="center">
-  <a href="https://github.com/tai9/twenty-recap/releases/latest"><img src="https://img.shields.io/github/v/release/tai9/twenty-recap?label=download&color=e22b08" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/macOS%2015%2B%20%C2%B7%20Windows%2010%2F11-0b0b0c" alt="macOS 15 or later, Windows 10 or 11">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0b0b0c" alt="MIT license"></a>
+  <a href="https://github.com/tai9/twenty-recap/releases/latest/download/TwentyRecap.dmg"><img src="docs/images/en/download-mac.png" alt="Download for Mac: macOS 15 or later, Apple silicon" width="324"></a>
+  <a href="https://github.com/tai9/twenty-recap/releases/latest/download/TwentyRecap-Setup.exe"><img src="docs/images/en/download-windows.png" alt="Download for Windows: Windows 10 or 11, 64-bit" width="324"></a>
 </p>
 
 <p align="center">
-  <a href="#install">Install</a> ·
+  After the download: <a href="#on-a-mac">3 steps on a Mac</a> · <a href="#on-windows">2 steps on Windows</a>
+</p>
+
+<p align="center">
   <a href="#what-you-get">What you get</a> ·
+  <a href="#install">Install</a> ·
   <a href="#your-data">Your data</a> ·
-  <a href="#build-from-source">Build</a> ·
-  <a href="#questions">Questions</a>
+  <a href="#questions">Questions</a> ·
+  <a href="#build-from-source">Build</a>
 </p>
 
 ---
 
-No bot joins your call, and the others do not have to install anything. Twenty Recap records what is on your screen and what you hear,
-so it works with Zoom, Meet, Teams, or anything else that plays on your computer.
+No bot joins your call, and the others do not have to install anything. Twenty Recap records what is on your screen and
+what you hear, so it works with Zoom, Meet, Teams, or anything else that plays on your computer. It turns the talk into
+text on your own machine, and then your own Claude writes the recap.
 
 > [!NOTE]
-> **Early preview.** The interface and the speech model are **Vietnamese** today; meetings that mix in English terms are
-> what it was made for. The Windows version is new and has had little testing on real machines. Try a one-minute
-> recording before you rely on it.
+> **Early preview.** We have tried English and Vietnamese only, with little real use so far; English has only been tested
+> with computer-made voices. The Windows app has been tried on a real computer, also with little use so far. Try a
+> one-minute recording before you rely on it.
 
 ## What you get
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/record-dark.png">
-  <img src="docs/images/record-light.png" alt="Recording: a timer, sound levels for you and for the others, and the transcript appearing live">
-</picture>
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/language-dark.png">
+  <img src="docs/images/en/language-light.png" alt="After you press Record, the app asks what language the meeting is in: English, Vietnamese, or one from a long list you can search">
+</picture></p>
 
-- **One button.** Screen, microphone and system sound are recorded together.
+- **One button.** Screen, microphone and computer sound are recorded together.
+- **Your meeting's language.** When you press **Record**, the app asks what language the meeting is in. The transcript and
+  the recap are written in it. Tick **Don't ask again** if it is always the same. You can change it on the home screen or
+  in Settings.
+- **More than 70 to choose from.** English and Vietnamese are built in. Spanish, Italian and Portuguese need no download
+  either. Any other language is downloaded once, about 30 to 40 MB, the first time you choose it, and then works offline.
+  The app's own buttons and menus are in English or Vietnamese.
+
+<details>
+<summary><b>All languages, and how accurate they are</b></summary><br>
+
+Afrikaans, Albanian, Amharic, Arabic, Armenian, Assamese, Azerbaijani, Bashkir, Belarusian, Bengali, Bosnian, Bulgarian,
+Burmese, Cantonese, Chinese (Simplified and Traditional), Croatian, Czech, Danish, Dutch, English, Estonian, Finnish,
+French, Georgian, German, Greek, Gujarati, Hebrew, Hindi, Hungarian, Icelandic, Indonesian, Italian, Japanese, Kannada,
+Kazakh, Khmer, Korean, Kurdish (Kurmanji and Sorani), Kyrgyz, Lao, Latvian, Lithuanian, Macedonian, Malay, Malayalam,
+Marathi, Mongolian, Norwegian (Bokmål and Nynorsk), Odia, Persian, Polish, Portuguese, Punjabi, Romanian, Russian,
+Serbian (Cyrillic and Latin), Sinhala, Slovak, Slovenian, Spanish, Swedish, Tajik, Tamil, Tatar, Telugu, Thai, Turkish,
+Turkmen, Ukrainian, Urdu, Uzbek (Cyrillic and Latin), Vietnamese.
+
+Accuracy differs a lot by language. The author of tinyasr, the speech recognition inside the app, publishes the
+[error rates for each one](https://dkaraush.github.io/tinyasr/benchmark.html).
+</details>
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/record-dark.png">
+  <img src="docs/images/en/record-light.png" alt="Recording: a timer, sound levels for you and for the others, and the transcript appearing live">
+</picture></p>
+
 - **A live transcript** that tells *you* (your microphone) from *everyone else* (the computer's sound). It is made on
-  your machine, faster than real time.
+  your computer while people talk.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/recap-dark.png">
-  <img src="docs/images/recap-light.png" alt="The minutes, with timestamps that open the video, next to a chat with Claude">
-</picture>
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/recap-dark.png">
+  <img src="docs/images/en/recap-light.png" alt="The recap, with timestamps that open the video, next to a chat with Claude">
+</picture></p>
 
-- **Full minutes, already written.** Summary, decisions, discussion by topic, tasks with owners and dates, open points.
+- **A full recap, already written.** Summary, discussion by topic, action items with owners and dates, decisions, open
+  questions.
 - **Timestamps that work.** Click one and the video plays from there. Slides and demos are captured as they change and
   placed next to the text they belong to.
-- **Ask, correct, hand off.** "What do I have to do, and by when?" "Export the tasks to Excel." The chat is a full Claude
-  Code session with your own skills and connectors. One click continues it in Claude Desktop.
-- **Your own words.** Give it names, projects and jargon once; they are spelled right from then on.
-- **Saved where you want.** Choose a folder once and every recording lands there: video, transcript, minutes,
-  screenshots.
+- **Ask, correct, hand off.** "What do I need to do, and by when?" "Export the action items to Excel." The chat is a full
+  Claude Code session with your own skills and connectors. One click continues it in Claude Desktop.
+- **Your own words.** Add people, projects and jargon once, under **Names and terms** in Settings, to help get them
+  spelled right.
+- **Saved where you want.** Choose a folder once and every recording lands there: video, transcript, recap, screenshots.
+
+## Install
+
+The first time you open it, your computer will warn you. Apple and Microsoft do that for every app that is not signed with
+a paid certificate, and Twenty Recap does not have one yet. Download it only from this page. To check your copy, compare
+its SHA-256 with the one in the [release notes](https://github.com/tai9/twenty-recap/releases/latest).
+
+The pictures below are simplified drawings, with the button to click circled in red.
+
+### On a Mac
+
+You need macOS 15 or later and Apple silicon (M1 or newer).
+**[Download TwentyRecap.dmg](https://github.com/tai9/twenty-recap/releases/latest/download/TwentyRecap.dmg)** (about 75 MB).
+
+**1. Open the file and drag Twenty Recap to Applications.**
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/install-mac-1-drag-dark.png">
+  <img src="docs/images/en/install-mac-1-drag-light.png" alt="Drawing: the Twenty Recap icon with an arrow to the Applications folder" width="560">
+</picture></p>
+
+**2. Open it from Applications. macOS says it could not verify the app: click Done.**
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/install-mac-2-done-dark.png">
+  <img src="docs/images/en/install-mac-2-done-light.png" alt="Drawing of the macOS message “Twenty Recap” Not Opened, with the Done button circled, not Move to Trash" width="560">
+</picture></p>
+
+**3. Go to System Settings > Privacy & Security, scroll down to Security, click Open Anyway, and confirm.**
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/install-mac-3-open-anyway-dark.png">
+  <img src="docs/images/en/install-mac-3-open-anyway-light.png" alt="Drawing of the Security section: “Twenty Recap” was blocked to protect your Mac, with the Open Anyway button circled" width="560">
+</picture></p>
+
+### On Windows
+
+You need Windows 10 (version 2004 or later) or Windows 11, 64-bit (x64).
+**[Download TwentyRecap-Setup.exe](https://github.com/tai9/twenty-recap/releases/latest/download/TwentyRecap-Setup.exe)**.
+
+**1. Open the file.** If your browser holds it back, choose to keep it. You do not need administrator rights.
+
+**2. If Windows says it protected your PC, click More info, then Run anyway.** Then follow the installer.
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/install-windows-run-anyway-dark.png">
+  <img src="docs/images/en/install-windows-run-anyway-light.png" alt="Drawing of the message Windows protected your PC: first More info is circled, then Run anyway" width="560">
+</picture></p>
+
+### The first time you use it
+
+- **On a Mac, allow recording.** The app shows you where. **Screen & System Audio Recording** is required: turn it on,
+  then quit the app and open it again. **Microphone** is for your own voice.
+- **Connect Claude.** Press **Install and connect Claude**, then sign in when your browser opens. You need a Claude account
+  with a plan that includes Claude Code. Without it you still get the video and the transcript.
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/connect-claude-dark.png">
+  <img src="docs/images/en/connect-claude-light.png" alt="The card in the app with the button Install and connect Claude" width="560">
+</picture></p>
+
+- **Press Record.** Wear headphones if you can: the microphone then hears only you, and the two sides stay cleanly apart.
 
 ## How it works
 
 | | Step | Where it runs |
 | --- | --- | --- |
-| **1** | Screen, microphone and system sound become a video, with a screenshot whenever the picture changes. | Your computer |
+| **1** | Screen, microphone and computer sound become a video, with a screenshot whenever the picture changes. | Your computer |
 | **2** | Speech becomes a transcript while you talk. | Your computer |
-| **3** | Claude reads the transcript and the screenshots it needs, and writes the minutes. | Claude Code, your account |
+| **3** | Claude reads the transcript and the screenshots it needs, and writes the recap. | Claude Code, your account |
 | **4** | You read, ask, correct and export. | Claude Code, your account |
 
-Speech recognition is [tinyasr](https://github.com/dkaraush/tinyasr), a 35 MB model that runs on the CPU. The minutes and
-the chat run through [Claude Code](https://claude.com/claude-code) on your machine, signed in with your account. There is
-no Twenty Recap server, account or subscription.
-
-## Install
-
-You need a Claude plan that includes Claude Code. Without one you still get the video and the transcript.
-
-### Windows 10 (2004 or later) and 11, x64
-
-1. Download the installer from [Releases](https://github.com/tai9/twenty-recap/releases/latest). Get it only from there,
-   and compare its SHA-256 with the one in the release notes.
-2. Run it. It is not code-signed yet, so Windows may say it protected your PC: choose **More info**, then **Run anyway**.
-   No administrator rights are needed.
-3. Press **Cài và kết nối Claude** (install and connect Claude) and sign in in the browser. No terminal needed.
-4. Press **Bắt đầu ghi** (start recording).
-
-### macOS 15 or later, Apple silicon
-
-There is no ready-made download yet, because it has to be notarized by Apple first. [Build it](#build-from-source); it
-takes a few minutes.
-
-macOS asks for two permissions, under System Settings > Privacy & Security: **Screen & System Audio Recording**
-(required; quit and reopen the app after granting it) and **Microphone** (for your own voice).
-
-> [!TIP]
-> Wear headphones. The microphone then hears only you, and the two sides stay cleanly apart.
+Speech recognition is [tinyasr](https://github.com/dkaraush/tinyasr), small models that run on the CPU without a graphics
+card. The recap and the chat run through [Claude Code](https://claude.com/claude-code) on your computer, signed in with
+your account. There is no Twenty Recap server, account or subscription.
 
 ## Your data
 
@@ -102,14 +174,15 @@ macOS asks for two permissions, under System Settings > Privacy & Security: **Sc
 | What | Where it goes |
 | --- | --- |
 | Video and sound | Stay on your computer. |
-| Transcript | Made on your computer. Sent to Anthropic when Claude writes the minutes or answers in the chat. |
-| Screenshots | Taken of the whole recorded display, so a notification can be in one. Claude opens those it needs, which sends them to Anthropic. |
+| Transcript | Made on your computer. Sent to Anthropic when Claude writes the recap or answers in the chat. |
+| Screenshots | Taken of the whole recorded screen, so a notification can be in one. Claude opens those it needs, which sends them to Anthropic. |
+| Language files | Downloaded from GitHub the first time you choose a language that does not come with the app. Nothing about the meeting is sent. |
 | Logs | Stay on your computer. They hold error codes, not what was said. |
 
-- Writing the minutes starts by itself when you press stop. If Claude is not connected, nothing is sent.
+- Writing the recap starts by itself when you press stop. If Claude is not connected, nothing is sent.
 - The app has no analytics and no telemetry. [Anthropic's terms](https://www.anthropic.com/legal) for your plan apply to
   what Claude receives.
-- Everything lives in `~/Library/Application Support/com.twentylabs.recap/` on macOS and
+- Everything lives in `~/Library/Application Support/com.twentylabs.recap/` on a Mac and
   `%APPDATA%\com.twentylabs.recap\` on Windows. Claude Code also keeps its own record of each conversation in
   `~/.claude/projects/`.
 - Deleting a meeting moves its folder and Claude Code's record of it to the Trash. Copies in the folder you chose stay.
@@ -119,8 +192,8 @@ macOS asks for two permissions, under System Settings > Privacy & Security: **Sc
 
 What other people say in a meeting ends up in front of Claude, so treat it as untrusted input.
 
-- While it **writes the minutes**, Claude can only read and edit files, has none of your connectors, and every file other
-  than the minutes is put back as it was.
+- While it **writes the recap**, Claude can only read and edit files, has none of your connectors, and every file other
+  than the recap is put back as it was.
 - In the **chat** it can do what your Claude Code can. You choose how much it may do without asking. By default it edits
   files of the meeting freely and asks before most other things; rules you already allowed in your own Claude Code
   settings are not asked again. Read what it asks before you allow it.
@@ -131,13 +204,6 @@ not a public issue.
 ## Questions
 
 <details>
-<summary><b>Will there be an English version?</b></summary><br>
-
-It is the next big step. All interface text is in [`src/strings.ts`](src/strings.ts), and tinyasr has models for 75
-languages, so it is a matter of a language setting and a translation. Help is welcome.
-</details>
-
-<details>
 <summary><b>Do the others see that I am recording?</b></summary><br>
 
 No. No bot joins and the meeting app is not told. That is why you should tell them yourself.
@@ -146,57 +212,56 @@ No. No bot joins and the meeting app is not told. That is why you should tell th
 <details>
 <summary><b>How good is the transcript?</b></summary><br>
 
-tinyasr reports a word error rate of 6 to 7% for Vietnamese on public benchmarks. Real meetings are harder, and English
-terms are often misheard; Claude corrects them from context and from your word list. The video is there to check.
+The author of tinyasr reports a word error rate of 7.8% for English and 6 to 7% for Vietnamese on public benchmarks;
+[other languages](https://dkaraush.github.io/tinyasr/benchmark.html) range from better to much worse. Real meetings are
+harder, and names are often misheard. Claude corrects them from context and from your **Names and terms** list. The video
+is there to check.
+</details>
+
+<details>
+<summary><b>What if a meeting mixes two languages?</b></summary><br>
+
+Pick the language people speak most. The transcript follows one language at a time, so words from the other one are often
+misheard.
+</details>
+
+<details>
+<summary><b>How do I update?</b></summary><br>
+
+The app does not update itself. Download the new version and install it over the old one; your meetings stay. On a Mac,
+until the app is signed, each update asks you to allow the app and its permissions again.
 </details>
 
 <details>
 <summary><b>Can I use another AI?</b></summary><br>
 
-Not today. The transcript and the minutes are plain Markdown files, so you can take them anywhere.
+Not today. The transcript and the recap are plain Markdown files, so you can take them anywhere.
 </details>
 
 <details>
 <summary><b>Something failed on Windows. What should I send?</b></summary><br>
 
-Open an issue with `%APPDATA%\com.twentylabs.recap\logs\app.log`. If recording did not start, add `capture-last.log` from
-the same folder. Neither contains what was said.
+Open an [issue](https://github.com/tai9/twenty-recap/issues) with `%APPDATA%\com.twentylabs.recap\logs\app.log`. If
+recording did not start, add `capture-last.log` from the same folder. Neither contains what was said.
 </details>
 
 ## Build from source
 
-You need [Rust](https://rustup.rs) and [pnpm](https://pnpm.io). On macOS also Xcode; on Windows the Visual Studio C++ build
-tools and Git Bash.
+This part is for developers. You need [Rust](https://rustup.rs) and [pnpm](https://pnpm.io). On a Mac also Xcode and
+[uv](https://docs.astral.sh/uv/); on Windows the Visual Studio C++ build tools and Git Bash.
 
 ```sh
 git clone https://github.com/tai9/twenty-recap && cd twenty-recap
 pnpm install
-pnpm models                                                   # speech models, once
-APPLE_SIGNING_IDENTITY=- pnpm tauri build --bundles app       # macOS
-pnpm tauri build                                              # Windows
+scripts/build-mac.sh                  # on a Mac: TwentyRecap.dmg
+pnpm models && pnpm tauri build       # on Windows: the installer
 ```
 
-The Mac app ends up in `src-tauri/target/release/bundle/macos/`. With `-` macOS asks for the permissions again after each
-rebuild; leave the variable out if you have an "Apple Development" certificate, and they stay.
+The Mac disk image ends up in `src-tauri/target/release/bundle/dmg/`. It is signed ad-hoc, so macOS asks for the
+permissions again after each rebuild. The top of the script says how to sign and notarize it.
 
-| Command | What it does |
-| --- | --- |
-| `pnpm dev` | The interface in a browser, on made-up data. The quickest way to work on it. |
-| `pnpm tauri dev` | The real app in development. |
-| `pnpm test` and `cargo test --workspace` (in `src-tauri`) | All tests. |
-| `scripts/build-windows.sh` | The Windows installer, built on a Mac. |
-| `scripts/third-party.py` | Updates the bundled licences after a dependency change. |
-
-```
-src/                    React interface
-src-tauri/src/          the app: commands, jobs, saving
-src-tauri/crates/
-  capture/              screen and sound (Swift on macOS, Windows.Graphics.Capture and WASAPI on Windows)
-  core/                 transcription, echo removal, storage
-  claude/               runs Claude Code, permissions, setup
-```
-
-Issues and pull requests are welcome. For anything large, open an issue first.
+To work on the app, or only on its interface with made-up data, see [CONTRIBUTING.md](CONTRIBUTING.md). It has the other
+commands, a map of the folders, and what to do before a pull request. Issues and pull requests are welcome.
 
 ## Credits and license
 
