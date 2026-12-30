@@ -126,9 +126,17 @@ You need macOS 15 or later and Apple silicon (M1 or newer).
 You need Windows 10 (version 2004 or later) or Windows 11, 64-bit (x64).
 **[Download TwentyRecap-Setup.exe](https://github.com/tai9/twenty-recap/releases/latest/download/TwentyRecap-Setup.exe)**.
 
-Windows may warn you the first time, because the installer is not signed with a paid certificate yet.
+Your browser and Windows may both warn you, because the installer is not signed with a paid certificate yet and few people
+have downloaded it so far.
 
-**1. Open the file.** If your browser holds it back, choose to keep it. You do not need administrator rights.
+**1. If Microsoft Edge holds the file back, click … next to it, then Keep.** In the box that follows, click the arrow beside
+**Delete**, then **Keep anyway**. Other browsers have a similar choice. Then open the file. You do not need administrator
+rights.
+
+<p><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/install-windows-keep-anyway-dark.png">
+  <img src="docs/images/en/install-windows-keep-anyway-light.png" alt="Drawing of two messages in Microsoft Edge. In the first, the … button and then Keep are circled. In the second, the arrow beside Delete and then Keep anyway are circled" width="560">
+</picture></p>
 
 **2. If Windows says it protected your PC, click More info, then Run anyway.** Then follow the installer.
 
