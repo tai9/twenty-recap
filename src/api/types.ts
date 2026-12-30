@@ -24,7 +24,8 @@ export interface LanguageProgress {
   total: number;
 }
 
-export type Speaker = "me" | "others";
+/** unknown: from an imported file, where everyone is on one track. Show no name at all. */
+export type Speaker = "me" | "others" | "unknown";
 
 export interface Segment {
   /** Seconds from the start of the recording. */
@@ -42,6 +43,8 @@ export type MeetingStatus =
   /** Transcript is safe, but Claude could not write the recap; see `error`. */
   | "recap_failed";
 
+export type MediaKind = "video" | "audio";
+
 export interface Meeting {
   id: string;
   title: string;
@@ -52,6 +55,12 @@ export interface Meeting {
   error: string | null;
   /** False once the video was removed by the retention rule. */
   hasVideo: boolean;
+  /** There is sound to play without a picture: only for `mediaKind` "audio". Never removed by the retention rule. */
+  hasAudio: boolean;
+  /** audio: there never was a video, so say nothing about one that is gone. */
+  mediaKind: MediaKind;
+  /** ISO 8601. Null: recorded by the app. Else made from a file, and `startedAt` is when that was recorded. */
+  importedAt: string | null;
   /** Spoken in the meeting; the transcript and the recap use it. */
   language: LanguageCode;
 }
@@ -149,6 +158,8 @@ export interface MeetingDetail extends Meeting {
   chat: ChatMessage[];
   shots: Shot[];
   videoPath: string | null;
+  /** For an <audio> element; timestamps seek in it as in the video. */
+  audioPath: string | null;
   /** True while Claude is running for this meeting (recap or chat). */
   busy: boolean;
   /** Unanswered requests, steps and text of the running turn, to restore the view. */
@@ -175,8 +186,29 @@ export interface AppStatus {
   displays: Display[];
   /** The meeting being recorded, if any. */
   activeMeetingId: string | null;
+  /** The file being imported, if any. */
+  importing: ImportProgress | null;
   freeDiskBytes: number;
 }
+
+/** While a file is imported its meeting has the status "transcribing"; the recap follows by itself, as after a recording. */
+export interface ImportProgress {
+  meetingId: string;
+  /** 0..1, of the transcript, the copy and the screenshots together. */
+  fraction: number;
+  /** It waits for the end of a recording and then goes on by itself. */
+  paused: boolean;
+}
+
+export interface MediaFile {
+  /** From the file name; empty when that says nothing. */
+  title: string;
+  mediaKind: MediaKind;
+  durationSec: number;
+}
+
+/** Files dragged over the window from the Finder or Explorer. Absolute paths. */
+export type FileDrag = { kind: "enter" | "drop"; paths: string[] } | { kind: "leave" };
 
 /** The one-button setup of Claude Code. */
 export interface ClaudeSetup {
@@ -239,6 +271,9 @@ export interface Events {
   "recording:tick": { meetingId: string; elapsedSec: number; micLevel: number; systemLevel: number };
   /** The recording stopped by itself (display unplugged, permission revoked, disk full). What was captured is kept. */
   "recording:interrupted": { meetingId: string; message: string };
+  "import:progress": ImportProgress;
+  /** done: the meeting goes on to its recap. cancelled, failed: the meeting is gone, so leave its page and refresh the list. */
+  "import:ended": { meetingId: string; outcome: "done" | "cancelled" | "failed"; error: string | null };
   "transcript:segment": { meetingId: string; segment: Segment };
   /** Status, title or duration changed, or the recap file changed. Refetch the detail if it is open. */
   "meeting:updated": Meeting;
@@ -266,6 +301,17 @@ export interface Api {
   stopRecording(): Promise<Meeting>;
   /** Stops and moves the recording to the Trash. */
   discardRecording(): Promise<void>;
+
+  /** Native open dialog for one audio or video file; null when cancelled. */
+  pickMediaFile(): Promise<string | null>;
+  /** Looks into a file before anything is asked about it. Rejects with the reason when it cannot be imported. */
+  inspectFile(path: string): Promise<MediaFile>;
+  /** Makes a meeting from a file, which is only read. `language` has to be installed. Resolves once the file is accepted;
+   * `transcript:segment`, `import:progress` and `import:ended` tell the rest. One at a time, and not during a recording. */
+  importFile(path: string, language: LanguageCode): Promise<Meeting>;
+  /** Resolves when nothing is left of it. Does nothing when there is no import. */
+  cancelImport(): Promise<void>;
+  onFileDrag(handler: (drag: FileDrag) => void): () => void;
 
   listMeetings(): Promise<Meeting[]>;
   getMeeting(id: string): Promise<MeetingDetail>;

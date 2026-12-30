@@ -7,6 +7,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::ptr::{NonNull, null_mut};
 
+#[path = "macos_media.rs"]
+pub mod media;
+
 type Callback = extern "C" fn(*mut c_void, i32, *const f32, usize, *const c_char);
 type OnEvent = Box<dyn Fn(Event) + Send + Sync>;
 

@@ -33,6 +33,7 @@ pub struct Options {
     pub shots_dir: PathBuf,
 }
 
+pub mod media;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

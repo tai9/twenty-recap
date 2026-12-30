@@ -2,7 +2,7 @@
 use crate::logic::{is_processing, open_with_fallback, ui_language};
 use crate::state::{self, lock};
 use crate::applog::report;
-use crate::{chat, export, files, jobs, languages, os, recording, setup, update, watch};
+use crate::{chat, export, files, import, jobs, languages, os, recording, setup, update, watch};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use recap_capture::{Display, Kind, Permission};
@@ -34,6 +34,7 @@ pub struct AppStatus {
     claude: ClaudeState,
     displays: Vec<Display>,
     active_meeting_id: Option<String>,
+    importing: Option<import::Import>,
     free_disk_bytes: u64,
 }
 
@@ -50,6 +51,8 @@ pub async fn get_status(app: AppHandle) -> Reply<AppStatus> {
                 Vec::new()
             }),
             active_meeting_id: recording::active_id(&state),
+            // Not yet while the file is being checked.
+            importing: lock(&state.import).clone().filter(|i| !i.meeting_id.is_empty()),
             free_disk_bytes: os::free_bytes(&state.data_dir),
         })
     })
@@ -79,6 +82,38 @@ pub async fn stop_recording(app: AppHandle) -> Reply<Meeting> {
 #[tauri::command]
 pub async fn discard_recording(app: AppHandle) -> Reply<()> {
     blocking(move || recording::discard(&app)).await
+}
+
+/// Picks the audio or video file to import. None when cancelled.
+#[tauri::command]
+pub async fn pick_media_file(app: AppHandle) -> Reply<Option<std::path::PathBuf>> {
+    blocking(move || {
+        let name = tr!("Audio and video", "Âm thanh và video");
+        let picked = app.dialog().file().add_filter(name, import::EXTENSIONS).blocking_pick_file();
+        picked.map(|f| f.into_path().context(tr!("Could not read the path you picked", "Không đọc được đường dẫn đã chọn"))).transpose()
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn inspect_file(path: std::path::PathBuf) -> Reply<import::Info> {
+    blocking(move || import::inspect(&path)).await
+}
+
+/// Returns the new meeting once the file is accepted; events tell the rest.
+#[tauri::command]
+pub async fn import_file(app: AppHandle, path: std::path::PathBuf, language: String) -> Reply<Meeting> {
+    blocking(move || import::start(&app, &path, &language)).await
+}
+
+/// Returns when nothing is left of the import.
+#[tauri::command]
+pub async fn cancel_import(app: AppHandle) -> Reply<()> {
+    blocking(move || {
+        import::cancel(&state::get(&app));
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]

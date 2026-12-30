@@ -8,6 +8,17 @@ use serde::{Deserialize, Deserializer, Serialize};
 pub enum Speaker {
     Me,
     Others,
+    /// From a file with everyone on one track.
+    Unknown,
+}
+
+/// What a meeting was made from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    #[default]
+    Video,
+    Audio,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -28,7 +39,7 @@ pub enum MeetingStatus {
     RecapFailed,
 }
 
-/// Saved as meeting.json (`has_video` is recomputed when read).
+/// Saved as meeting.json (`has_video` and `has_audio` are recomputed when read).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Meeting {
@@ -39,6 +50,14 @@ pub struct Meeting {
     pub status: MeetingStatus,
     pub error: Option<String>,
     pub has_video: bool,
+    /// There is an audio.m4a to listen to: only for an audio file that was imported.
+    #[serde(default)]
+    pub has_audio: bool,
+    #[serde(default)]
+    pub media_kind: MediaKind,
+    /// None: recorded by the app. Else it comes from a file of the user, which may be years older.
+    #[serde(default)]
+    pub imported_at: Option<String>,
     /// What is spoken in it, and what its recap is written in: a code of `languages::LANGUAGES`, or one that only a later
     /// version of the app knows.
     #[serde(default = "before_languages")]
@@ -125,6 +144,7 @@ pub struct MeetingDetail {
     pub chat: Vec<ChatMessage>,
     pub shots: Vec<Shot>,
     pub video_path: Option<String>,
+    pub audio_path: Option<String>,
     pub busy: bool,
 }
 

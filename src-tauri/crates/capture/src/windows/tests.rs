@@ -125,6 +125,48 @@ fn a_synthetic_meeting_reads_back_whole() {
     assert!(!kinds(&path).contains("moof") && kinds(&path).trim_end().ends_with("moov"));
 }
 
+/// A recording given back to the app as a file.
+#[test]
+fn a_file_is_heard_seen_and_converted() {
+    use crate::media::Media;
+    let _com = Com::new().unwrap();
+    let dir = Dir::new("file");
+    let (inbox, latest, thread) = session(&dir);
+    for step in 0..300 {
+        let t = step as f64 * 0.1;
+        if step % 100 == 0 { *latest.lock().unwrap() = Some(Arc::new(picture(step))) }
+        if t >= 10.0 { inbox.send(Message::Audio { track: Track::System, source: 0, time: t, samples: tone(t, 440.0) }).unwrap() }
+        inbox.send(Message::Tick(t + 0.1)).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (reply, closed) = channel();
+    inbox.send(Message::Finish(30.0, reply)).unwrap();
+    closed.recv().unwrap().unwrap();
+    thread.join().unwrap();
+
+    let file = Media::open(&dir.0.join("video.mp4")).unwrap();
+    println!("{file:?}");
+    assert!(file.video && file.plays && (file.duration - 30.0).abs() < 0.2);
+    let converted = dir.0.join("converted.mp4");
+    file.convert(&converted, &mut |_| true).unwrap();
+    for path in [dir.0.join("video.mp4"), converted] {
+        let file = Media::open(&path).unwrap();
+        let (copy, shots) = (path.with_extension("m4a"), path.with_extension("shots"));
+        std::fs::create_dir(&shots).unwrap();
+        file.screenshots(&shots, &mut |_| true).unwrap();
+        let shots = std::fs::read_dir(shots).unwrap().count();
+        assert!((3..=4).contains(&shots), "{shots} screenshots");
+        let (mut sound, mut heard) = (file.sound(Some(&copy)).unwrap(), Vec::new());
+        while let Some(pcm) = sound.next().unwrap() { heard.extend(pcm) }
+        drop(sound);
+        assert!(heard.len().abs_diff(480_000) < 8_000, "{} samples", heard.len());
+        let peak = |from: usize, to: usize| heard[from * 16_000..to * 16_000].iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!(peak(1, 9) < 0.01 && (0.2..0.3).contains(&peak(11, 29)));
+        let copy = Media::open(&copy).unwrap();
+        assert!(!copy.video && copy.plays && (copy.duration - file.duration).abs() < 0.2, "{copy:?}");
+    }
+}
+
 /// What a crash leaves on disk is the file as it is before the end.
 #[test]
 fn an_unfinished_file_is_readable() {

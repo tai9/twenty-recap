@@ -36,13 +36,14 @@ pub struct Active {
     awake: Option<KeepAwake>,
 }
 
-/// Keeps the Mac from sleeping while it lives. On Windows the recorder does that itself.
+/// Keeps the Mac from sleeping while it lives. On Windows the recorder does that itself,
+/// and an import asks for it on its own thread.
 #[cfg(target_os = "macos")]
-struct KeepAwake(std::process::Child);
+pub struct KeepAwake(std::process::Child);
 
 #[cfg(target_os = "macos")]
 impl KeepAwake {
-    fn new() -> Option<Self> {
+    pub fn new() -> Option<Self> {
         std::process::Command::new("/usr/bin/caffeinate")
             .args(["-i", "-w", &std::process::id().to_string()])
             .spawn()
@@ -61,11 +62,11 @@ impl Drop for KeepAwake {
 }
 
 #[cfg(not(target_os = "macos"))]
-struct KeepAwake;
+pub struct KeepAwake;
 
 #[cfg(not(target_os = "macos"))]
 impl KeepAwake {
-    fn new() -> Option<Self> {
+    pub fn new() -> Option<Self> {
         None
     }
 }
@@ -239,8 +240,8 @@ pub fn close(app: &AppHandle, only: Option<&str>, recap: bool) -> Result<Meeting
     drop(awake);
 
     let transcriber = lock(&live.transcriber).take();
-    // Counted before the slot frees up, so that quitting never slips in between.
-    *lock(&state.transcribing) += 1;
+    // Counted from here on: until the slot frees up nobody quits, and until the copy is made nobody deletes the meeting.
+    let counted = jobs::Counted::new(app);
     let saved = state.edit(app, &id, |m| {
         m.duration_sec = *stopped.as_ref().unwrap_or(&elapsed);
         m.status = MeetingStatus::Transcribing;
@@ -249,7 +250,7 @@ pub fn close(app: &AppHandle, only: Option<&str>, recap: bool) -> Result<Meeting
         report("recorder stop", e);
     }
     jobs::spawn_transcript(app.clone(), id.clone(), transcriber, recap);
-    let (counted, copying) = (jobs::Counted::new(app), app.clone());
+    let copying = app.clone();
     // On its own: a slow disk must not hold up the recap.
     thread::spawn(move || {
         export::save_recording(&copying, &id);

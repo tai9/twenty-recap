@@ -1,5 +1,6 @@
 import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { createMockApi } from "./mock";
 import type { Api } from "./types";
 
@@ -12,6 +13,17 @@ const tauriApi: Api = {
   startRecording: (displayId, language) => invoke("start_recording", { displayId, language }),
   stopRecording: () => invoke("stop_recording"),
   discardRecording: () => invoke("discard_recording"),
+  pickMediaFile: () => invoke("pick_media_file"),
+  inspectFile: (path) => invoke("inspect_file", { path }),
+  importFile: (path, language) => invoke("import_file", { path, language }),
+  cancelImport: () => invoke("cancel_import"),
+  onFileDrag: (handler) => {
+    const pending = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (payload.type === "leave") handler({ kind: "leave" });
+      else if (payload.type !== "over") handler({ kind: payload.type, paths: payload.paths });
+    });
+    return () => void pending.then((off) => off());
+  },
   listMeetings: () => invoke("list_meetings"),
   getMeeting: (id) => invoke("get_meeting", { id }),
   renameMeeting: (id, title) => invoke("rename_meeting", { id, title }),

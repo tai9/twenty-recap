@@ -32,8 +32,9 @@ impl Drop for Counted {
 }
 
 pub fn spawn_transcript(app: AppHandle, id: String, transcriber: Option<Transcriber>, recap: bool) {
+    // Counted before this returns, so that quitting never slips in between.
+    let counted = Counted::new(&app);
     thread::spawn(move || {
-        let counted = Counted(app.clone());
         let has_text = finish_transcript(&app, &id, transcriber);
         // Claim the recap before this job stops counting, so the meeting is never left looking idle.
         let claimed = match has_text {
@@ -125,9 +126,10 @@ fn run_claimed_recap(app: &AppHandle, id: &str, cancel: &Cancel) {
     let dir = state.store.dir(id);
     let had_recap = dir.as_ref().is_ok_and(|d| d.join("recap.md").is_file());
     let result = dir.and_then(|dir| {
-        let language = languages::find(&state.store.get(id)?.language)?;
+        let meeting = state.store.get(id)?;
+        let language = languages::find(&meeting.language)?;
         let (nearest, other) = recap_language(language);
-        recap_claude::recap(&dir, nearest, other.as_deref(), &glossary, cancel, &mut |text| delta(app, id, text))?;
+        recap_claude::recap(&dir, nearest, other.as_deref(), meeting.imported_at.is_some(), &glossary, cancel, &mut |text| delta(app, id, text))?;
         Ok(dir)
     });
     let stopped = state.finish(app, id);

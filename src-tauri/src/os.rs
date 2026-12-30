@@ -107,6 +107,13 @@ mod system {
         shell_open(url.as_ref())
     }
 
+    /// Keeps the computer from going to sleep for as long as this thread runs.
+    pub fn keep_awake() {
+        use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+        // SAFETY: only sets flags of this thread.
+        unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
+    }
+
     /// Windows reports success for a link nothing handles, after asking the user to find an app.
     pub fn open_link_to_desktop(url: &str) -> Result<()> {
         let mut name = [0u16; 512];
@@ -152,6 +159,8 @@ mod system {
     }
 }
 
+#[cfg(windows)]
+pub use system::keep_awake;
 pub use system::{free_bytes, open, open_link_to_desktop, open_privacy_settings, open_url, reveal};
 #[cfg(target_os = "macos")]
 pub use system::read_only;

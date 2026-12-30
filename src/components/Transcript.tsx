@@ -21,7 +21,7 @@ const Row = memo(function Row({ segment, first, active, clickable, onJump }: { s
       </span>
       {/* The direction comes from what was said: <bdi> is not counted. */}
       <div dir="auto">
-        {first && <p className={`text-[13px] font-semibold ${segment.speaker === "me" ? "text-signal-text" : "text-ink-2"}`}><bdi>{t.speaker[segment.speaker]}</bdi></p>}
+        {first && segment.speaker !== "unknown" && <p className={`text-[13px] font-semibold ${segment.speaker === "me" ? "text-signal-text" : "text-ink-2"}`}><bdi>{t.speaker[segment.speaker]}</bdi></p>}
         <p className="selectable text-[15px] leading-6">{segment.text}</p>
       </div>
     </li>

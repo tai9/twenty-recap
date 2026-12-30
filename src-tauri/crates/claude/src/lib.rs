@@ -126,8 +126,8 @@ impl Cancel {
 
 /// Blocking. Reads transcript.md and shots/, writes recap.md in the meeting's language: `language`, or the one named by
 /// `other` when it is neither of the two. `on_text` gets streamed text.
-/// Starts a new Claude session and remembers its id in the folder for `chat`.
-pub fn recap(dir: &Path, language: Lang, other: Option<&str>, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<()> {
+/// Starts a new Claude session and remembers its id in the folder for `chat`. `imported`: the meeting comes from a file.
+pub fn recap(dir: &Path, language: Lang, other: Option<&str>, imported: bool, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<()> {
     if !dir.join("transcript.md").is_file() {
         bail!(tr!("This meeting has no transcript.md yet.", "Buổi họp này chưa có transcript.md."));
     }
@@ -135,7 +135,7 @@ pub fn recap(dir: &Path, language: Lang, other: Option<&str>, glossary: &str, ca
     let before = snapshot(&path);
     let session = new_session_id();
     let title = title(dir, language);
-    let prompt = prompt::recap(&title, dir, language, other, glossary);
+    let prompt = prompt::recap(&title, dir, language, other, imported, glossary);
     let guard = guard::Guard::recap(dir)?;
     let id = format!("--session-id={session}");
     let run = cli::run(dir, &[&id, "--name", &title], &prompt, cancel, on_text);
@@ -171,6 +171,7 @@ pub fn recap(dir: &Path, language: Lang, other: Option<&str>, glossary: &str, ca
 pub fn chat(
     dir: &Path,
     language: Lang,
+    imported: bool,
     turn: &Turn,
     control: &Control,
     answers: &Receiver<(String, Answer)>,
@@ -188,7 +189,7 @@ pub fn chat(
         }
         let id = new_session_id();
         let title = title(dir, language);
-        let text = prompt::new_chat(recap_lang::get(), language, &title, turn.text);
+        let text = prompt::new_chat(recap_lang::get(), language, imported, &title, turn.text);
         let new = format!("--session-id={id}");
         let run = protocol::run(dir, &[&new, "--name", &title], &text, turn, control, answers, on_event);
         (id, run)

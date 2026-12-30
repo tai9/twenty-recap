@@ -1,6 +1,7 @@
-//! Never quit with an open video: close the recording and finish the transcript first.
+//! Never quit with an open video: close the recording and finish the transcript first. An import is given up instead: it
+//! could take long, and the user still has the file.
 use crate::applog::report;
-use crate::recording;
+use crate::{import, recording};
 use crate::state::{self, Slot, lock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -17,6 +18,7 @@ pub fn must_wait(app: &AppHandle) -> bool {
 /// Blocking.
 pub fn finish_work(app: &AppHandle) {
     let state = state::get(app);
+    import::cancel(&state);
     if let Err(e) = recording::close(app, None, false) {
         report("quit", e);
     }

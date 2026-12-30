@@ -11,7 +11,7 @@ pub type Snapshot = HashMap<PathBuf, (SystemTime, u64)>;
 
 /// The app's own files and folders at the top of a meeting folder.
 fn is_apps(name: &str) -> bool {
-    matches!(name, "meeting.json" | "transcript.md" | "recap.md" | "chat.json" | "claude.json" | "video.mp4" | "shots" | "attachments")
+    matches!(name, "meeting.json" | "transcript.md" | "recap.md" | "chat.json" | "claude.json" | "video.mp4" | "audio.m4a" | "shots" | "attachments")
         || (name.starts_with("segments") && name.ends_with(".jsonl"))
         || name.contains(".tmp-")
 }
@@ -236,7 +236,7 @@ mod tests {
         fs::create_dir_all(dir.join("out")).unwrap();
         fs::write(dir.join("out/việc cần làm.xlsx"), "xx").unwrap();
         fs::create_dir_all(dir.join("attachments")).unwrap();
-        for app in ["meeting.json", "segments.jsonl", "transcript.md", "recap.md", "chat.json", "claude.json", "video.mp4",
+        for app in ["meeting.json", "segments.jsonl", "transcript.md", "recap.md", "chat.json", "claude.json", "video.mp4", "audio.m4a",
             "meeting.tmp-1-2", "shots/00-00-01.jpg", "attachments/in.png", ".renamed"]
         {
             fs::write(dir.join(app), "x").unwrap();

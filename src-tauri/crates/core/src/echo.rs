@@ -11,7 +11,7 @@ pub fn remove_echo(mut segments: Vec<Segment>) -> Vec<Segment> {
     segments.sort_by(|a, b| a.start.total_cmp(&b.start));
     let others: Vec<(&Segment, Vec<String>)> =
         segments.iter().filter(|s| s.speaker == Speaker::Others).map(|s| (s, words(&s.text))).collect();
-    let keep: Vec<bool> = segments.iter().map(|s| s.speaker == Speaker::Others || !is_echo(s, &others)).collect();
+    let keep: Vec<bool> = segments.iter().map(|s| s.speaker != Speaker::Me || !is_echo(s, &others)).collect();
     let mut keep = keep.into_iter();
     segments.retain(|_| keep.next().unwrap_or(true));
     segments
@@ -101,7 +101,7 @@ fn lcs(a: &[String], b: &[&String]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Speaker::{Me, Others};
+    use crate::model::Speaker::{Me, Others, Unknown};
 
     fn seg(speaker: crate::model::Speaker, start: f64, end: f64, text: &str) -> Segment {
         Segment { start, end, speaker, text: text.into() }
@@ -185,6 +185,12 @@ mod tests {
         let long = "mình sẽ làm phần này trước rồi tính tiếp nhé còn lại để tuần sau bàn thêm với khách hàng và đội thiết kế về giao diện mới";
         let v = vec![seg(Others, 0.0, 20.0, long), seg(Me, 18.0, 19.5, "mình sẽ làm phần này")];
         assert_eq!(texts(v).len(), 2);
+    }
+
+    #[test]
+    fn a_file_with_one_track_has_no_echo() {
+        let v = vec![seg(Unknown, 0.0, 2.0, "We ship on Friday."), seg(Unknown, 1.0, 3.0, "We ship on Friday."), seg(Unknown, 3.0, 4.0, "Ok.")];
+        assert_eq!(texts(v).len(), 3);
     }
 
     #[test]

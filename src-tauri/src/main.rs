@@ -6,6 +6,7 @@ mod chat;
 mod commands;
 mod export;
 mod files;
+mod import;
 mod jobs;
 mod languages;
 mod logic;
@@ -87,6 +88,10 @@ fn main() {
             commands::start_recording,
             commands::stop_recording,
             commands::discard_recording,
+            commands::pick_media_file,
+            commands::inspect_file,
+            commands::import_file,
+            commands::cancel_import,
             commands::list_meetings,
             commands::get_meeting,
             commands::rename_meeting,

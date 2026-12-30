@@ -7,10 +7,10 @@ use recap_core::store::Store;
 use recap_lang::{Lang, tr};
 use std::path::{Path, PathBuf};
 
-/// The videos of meetings that were cut short, which may need repair.
+/// The videos of recordings that were cut short, which may need repair.
 pub fn cut_short_videos(store: &Store, recovered: &[Meeting]) -> Vec<PathBuf> {
     let video = |m: &Meeting| Some(store.dir(&m.id).ok()?.join("video.mp4")).filter(|v| v.is_file());
-    recovered.iter().filter_map(video).collect()
+    recovered.iter().filter(|m| m.imported_at.is_none()).filter_map(video).collect()
 }
 
 /// Loudness of a chunk as 0..1 on a decibel scale (-60 dBFS and below is silence).

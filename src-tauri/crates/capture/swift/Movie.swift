@@ -18,9 +18,12 @@ final class Movie {
     private(set) var lastVideoTime = -1.0
 
     var failure: Error? { writer.status == .failed ? (writer.error ?? Failure(tr("unknown error", "lỗi không rõ"))) : nil }
+    var takesVideo: Bool { flushAudio(); return video.isReadyForMoreMediaData }
+    var takesAudio: Bool { audioQueue.isEmpty && audio.isReadyForMoreMediaData }
     var ready: Bool { video.isReadyForMoreMediaData && audio.isReadyForMoreMediaData && audioQueue.isEmpty }
 
-    init(url: URL, width: Int, height: Int) throws {
+    /// `live`: what comes faster than it can be written is dropped.
+    init(url: URL, width: Int, height: Int, live: Bool = true) throws {
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         // The file stays readable up to the last fragment if the app crashes.
         writer.movieFragmentInterval = CMTime(seconds: 5, preferredTimescale: 600)
@@ -48,8 +51,8 @@ final class Movie {
             AVNumberOfChannelsKey: 1,
             AVEncoderBitRateKey: 64_000,
         ])
-        video.expectsMediaDataInRealTime = true
-        audio.expectsMediaDataInRealTime = true
+        video.expectsMediaDataInRealTime = live
+        audio.expectsMediaDataInRealTime = live
         adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video)
         audioFormat = AVAudioFormat(standardFormatWithSampleRate: mixRate, channels: 1)!.formatDescription
         writer.add(video)
@@ -112,7 +115,9 @@ final class Movie {
         if writer.status != .completed { throw writer.error ?? Failure(tr("unknown error", "lỗi không rõ")) }
     }
 
-    /// Deletes the file: only for a recording that never started.
+    func waitForAudio() { poll { self.flushAudio(); return self.audioQueue.isEmpty } }
+
+    /// Deletes the file: only for one that is not wanted.
     func cancel() { writer.cancelWriting() }
 
     private func poll(_ condition: () -> Bool) {

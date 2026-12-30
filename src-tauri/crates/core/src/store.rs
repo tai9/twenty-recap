@@ -1,5 +1,6 @@
 //! One folder per meeting: meeting.json, segments.jsonl (appended live), segments.raw.jsonl (as heard,
-//! before echo removal), transcript.md, recap.md, chat.json, shots/HH-MM-SS.jpg, video.mp4. settings.json sits next to the `meetings` folder.
+//! before echo removal), transcript.md, recap.md, chat.json, shots/HH-MM-SS.jpg, video.mp4 (or
+//! audio.m4a for an imported audio file). settings.json sits next to the `meetings` folder.
 use crate::echo::remove_echo;
 use crate::languages::Language;
 use crate::model::*;
@@ -15,6 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 /// A speaker going on longer than this (s) gets a new transcript line, so that its time stays useful.
 const MAX_LINE: f64 = 45.0;
+/// The same where nobody is told apart, and no change of speaker starts a new line.
+const MAX_UNNAMED_LINE: f64 = 20.0;
 
 #[derive(Clone)]
 pub struct Store {
@@ -37,6 +40,11 @@ impl Store {
     }
 
     pub fn create(&self, language: &Language) -> Result<Meeting> {
+        self.create_with(language, |_| {})
+    }
+
+    /// `change` completes the meeting before it is first saved.
+    pub fn create_with(&self, language: &Language, change: impl FnOnce(&mut Meeting)) -> Result<Meeting> {
         let now = Local::now();
         let stamp = now.format("%Y-%m-%d_%H-%M-%S").to_string();
         let mut id = stamp.clone();
@@ -53,7 +61,7 @@ impl Store {
             Lang::En => "Meeting %b %-d, %H:%M",
             Lang::Vi => "Cuộc họp %d/%m, %H:%M",
         };
-        let m = Meeting {
+        let mut m = Meeting {
             id,
             title: now.format(title).to_string(),
             started_at: now.to_rfc3339(),
@@ -61,8 +69,12 @@ impl Store {
             status: MeetingStatus::Recording,
             error: None,
             has_video: false,
+            has_audio: false,
+            media_kind: MediaKind::Video,
+            imported_at: None,
             language: language.code.into(),
         };
+        change(&mut m);
         self.save(&m)?;
         Ok(m)
     }
@@ -82,6 +94,7 @@ impl Store {
         let mut m: Meeting = serde_json::from_slice(&bytes).with_context(|| trf!("The meeting.json of {id} is damaged", "meeting.json của {id} bị hỏng"))?;
         m.id = id.to_string();
         m.has_video = dir.join("video.mp4").is_file();
+        m.has_audio = dir.join("audio.m4a").is_file();
         Ok(m)
     }
 
@@ -111,6 +124,7 @@ impl Store {
             chat: read_chat(&dir).unwrap_or_default(),
             shots,
             video_path: meeting.has_video.then(|| dir.join("video.mp4").to_string_lossy().into_owned()),
+            audio_path: meeting.has_audio.then(|| dir.join("audio.m4a").to_string_lossy().into_owned()),
             busy,
             meeting,
         })
@@ -202,7 +216,8 @@ impl Store {
         write_json(&path, &Settings { video_retention_days: 0, ..Default::default() })
     }
 
-    /// Deletes videos older than the retention setting.
+    /// Deletes videos older than the retention setting, counted from the day an imported one was imported.
+    /// Only ever the app's own copy: the user's file is somewhere else.
     pub fn prune_videos(&self) -> Result<()> {
         // Unreadable settings are an error here: the default could delete videos the user chose to keep.
         let days = self.read_settings()?.video_retention_days;
@@ -211,7 +226,8 @@ impl Store {
         }
         let limit = chrono::TimeDelta::days(days.into());
         for m in self.list()? {
-            let old = started(&m).is_some_and(|t| Local::now().signed_duration_since(t) > limit);
+            let since = m.imported_at.as_deref().map_or_else(|| started(&m), |t| DateTime::parse_from_rfc3339(t).ok());
+            let old = since.is_some_and(|t| Local::now().signed_duration_since(t) > limit);
             if old && m.has_video && m.status != MeetingStatus::Recording {
                 fs::remove_file(self.dir(&m.id)?.join("video.mp4"))?;
             }
@@ -221,9 +237,13 @@ impl Store {
 
     /// After a crash: meetings left in Recording/Transcribing get their transcript finalized; anything unfinished
     /// becomes RecapFailed with an explanation. Returns the changed meetings.
+    /// A half-done import is removed instead: the user still has the file, and a part of it must not pass for the whole.
     pub fn recover(&self) -> Result<Vec<Meeting>> {
         let mut changed = Vec::new();
         for mut m in self.list()? {
+            if m.imported_at.is_some() && m.status == MeetingStatus::Transcribing && fs::remove_dir_all(self.dir(&m.id)?).is_ok() {
+                continue;
+            }
             let mut error = match m.status {
                 MeetingStatus::Recording | MeetingStatus::Transcribing => {
                     tr!(
@@ -301,12 +321,13 @@ fn shot_time(name: &str) -> Option<f64> {
 }
 
 /// One line per turn, with the speaker named in Vietnamese or English: consecutive sentences of a speaker are joined under
-/// the first one's time, for up to `MAX_LINE`.
+/// the first one's time, for a limited time. Without a name when nobody can tell.
 fn markdown(segments: &[Segment], language: Lang) -> String {
     let mut out = String::new();
     let mut line: Option<(Speaker, f64)> = None;
     for s in segments {
-        if line.is_some_and(|(who, from)| who == s.speaker && s.start - from <= MAX_LINE) {
+        let max = if s.speaker == Speaker::Unknown { MAX_UNNAMED_LINE } else { MAX_LINE };
+        if line.is_some_and(|(who, from)| who == s.speaker && s.start - from <= max) {
             // Chinese and Japanese have no space after a full stop.
             if !out.ends_with(['。', '？', '！']) {
                 out.push(' ');
@@ -322,12 +343,13 @@ fn markdown(segments: &[Segment], language: Lang) -> String {
                 h => format!("{h}:{:02}:{:02}", t / 60 % 60, t % 60),
             };
             let who = match (s.speaker, language) {
-                (Speaker::Me, Lang::En) => "Me",
-                (Speaker::Me, Lang::Vi) => "Tôi",
-                (Speaker::Others, Lang::En) => "Others",
-                (Speaker::Others, Lang::Vi) => "Người khác",
+                (Speaker::Me, Lang::En) => "Me: ",
+                (Speaker::Me, Lang::Vi) => "Tôi: ",
+                (Speaker::Others, Lang::En) => "Others: ",
+                (Speaker::Others, Lang::Vi) => "Người khác: ",
+                (Speaker::Unknown, _) => "",
             };
-            out += &format!("[{time}] {who}: ");
+            out += &format!("[{time}] {who}");
         }
         out += &s.text;
     }
@@ -669,6 +691,52 @@ mod tests {
     }
 
     #[test]
+    fn an_imported_file_names_nobody() {
+        let (_t, s) = store("unknown");
+        let id = s.create_with(speech("vi"), |m| m.media_kind = MediaKind::Audio).unwrap().id;
+        for (at, text) in [(1.0, "Chào mọi người."), (3.0, "Em nghe rõ."), (25.0, "Hẹn tuần sau.")] {
+            s.append_segment(&id, &seg(Speaker::Unknown, at, text)).unwrap();
+        }
+        s.finalize_transcript(&id).unwrap();
+        let dir = s.dir(&id).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("transcript.md")).unwrap(), "[00:01] Chào mọi người. Em nghe rõ.\n[00:25] Hẹn tuần sau.\n");
+        assert!(fs::read_to_string(dir.join("segments.jsonl")).unwrap().contains(r#""speaker":"unknown""#));
+        fs::write(dir.join("audio.m4a"), "").unwrap();
+        let d = s.detail(&id, false).unwrap();
+        assert!(d.meeting.has_audio && !d.meeting.has_video && d.audio_path.unwrap().ends_with("audio.m4a") && d.video_path.is_none());
+    }
+
+    #[test]
+    fn a_half_done_import_is_gone_after_a_crash_and_a_finished_one_is_not() {
+        let (_t, s) = store("import-crash");
+        let import = |status| s.create_with(speech("en"), |m| (m.status, m.imported_at) = (status, Some(Local::now().to_rfc3339()))).unwrap().id;
+        let (half, recapping) = (import(MeetingStatus::Transcribing), import(MeetingStatus::Recapping));
+        s.append_segment(&half, &seg(Speaker::Unknown, 1.0, "Hello.")).unwrap();
+        let changed: Vec<_> = s.recover().unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(changed, [recapping.clone()]);
+        assert!(!s.dir(&half).unwrap().exists());
+        assert_eq!(s.get(&recapping).unwrap().status, MeetingStatus::RecapFailed);
+    }
+
+    #[test]
+    fn an_old_file_imported_today_keeps_its_video() {
+        let (_t, s) = store("prune-import");
+        let import = |imported: &str| {
+            let m = s.create_with(speech("en"), |m| {
+                m.started_at = "2019-05-01T10:00:00+07:00".into();
+                m.imported_at = Some(imported.into());
+                m.status = MeetingStatus::Ready;
+            });
+            let video = s.dir(&m.unwrap().id).unwrap().join("video.mp4");
+            fs::write(&video, "").unwrap();
+            video
+        };
+        let (today, long_ago) = (import(&Local::now().to_rfc3339()), import("2020-01-01T10:00:00+07:00"));
+        s.prune_videos().unwrap();
+        assert!(today.exists() && !long_ago.exists());
+    }
+
+    #[test]
     fn prunes_only_old_videos_and_nothing_when_settings_are_unreadable() {
         let (t, s) = store("prune");
         assert_eq!(s.settings().video_retention_days, 14);
@@ -721,7 +789,8 @@ mod compatibility {
         let old = r#"{"id":"2026-12-29_21-33-05","title":"Cuộc họp 29/12, 21:33","startedAt":"2026-12-29T21:33:05+07:00","durationSec":3.0,"status":"ready","error":null,"hasVideo":false}"#;
         fs::write(dir.join("meeting.json"), old).unwrap();
         fs::write(dir.join("segments.jsonl"), "{\"start\":1.0,\"end\":2.0,\"speaker\":\"me\",\"text\":\"chào\"}\n").unwrap();
-        assert_eq!(store.get("2026-12-29_21-33-05").unwrap().language, "vi");
+        let read = store.get("2026-12-29_21-33-05").unwrap();
+        assert_eq!((read.language.as_str(), read.media_kind, read.imported_at), ("vi", MediaKind::Video, None));
         store.finalize_transcript("2026-12-29_21-33-05").unwrap();
         assert_eq!(fs::read_to_string(dir.join("transcript.md")).unwrap(), "[00:01] Tôi: chào\n");
         fs::remove_dir_all(root).unwrap();

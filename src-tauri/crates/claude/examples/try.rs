@@ -96,7 +96,7 @@ fn main() -> anyhow::Result<()> {
 
         println!("\n=== recap");
         let start = Instant::now();
-        recap(&dir, language, None, glossary, &cancel, &mut stream)?;
+        recap(&dir, language, None, false, glossary, &cancel, &mut stream)?;
         println!("\n--- {:.1?}\n{}", start.elapsed(), std::fs::read_to_string(dir.join("recap.md"))?);
 
         for question in questions {
@@ -105,7 +105,7 @@ fn main() -> anyhow::Result<()> {
             // No answers are sent: a turn that asks for something would wait until stopped.
             let (_answers, receiver) = std::sync::mpsc::channel();
             let turn = Turn { text: question, model: None, mode: "acceptEdits" };
-            chat(&dir, language, &turn, &Control::default(), &receiver, &mut |event| {
+            chat(&dir, language, false, &turn, &Control::default(), &receiver, &mut |event| {
                 if let Event::Text(text) = event {
                     stream(&text);
                 }

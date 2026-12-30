@@ -15,6 +15,13 @@ pub fn fit(width: usize, height: usize, limit: usize) -> (usize, usize) {
     (side(width), side(height))
 }
 
+/// Bytes in a row and number of rows of a decoded NV12 image that should be `width` by `rows`. Only the amount of data
+/// tells how long its rows are for every decoder, and some have more rows than they say.
+pub fn nv12_layout(bytes: usize, width: usize, rows: usize) -> (usize, usize) {
+    let stride = bytes * 2 / (rows * 3).max(1);
+    if stride >= width && bytes * 2 % (rows * 3) == 0 { (stride, rows) } else { (width, bytes * 2 / (width * 3).max(1)) }
+}
+
 impl Picture {
     pub fn black(width: usize, height: usize) -> Picture {
         let mut data = vec![16; width * height];
@@ -55,6 +62,26 @@ impl Picture {
             }
         }
         out
+    }
+
+    /// The part of a decoded NV12 image at (`left`, `top`) that is `size` large, scaled to `target`. The image has `rows`
+    /// rows of `stride` bytes and its colors follow right after them. None when that is not what `source` holds.
+    pub fn from_nv12(source: &[u8], stride: usize, rows: usize, (left, top): (usize, usize), size: (usize, usize), target: (usize, usize)) -> Option<Picture> {
+        // Colors come in pairs of rows and columns.
+        let (left, top, w, h) = (left & !1, top & !1, size.0 & !1, size.1 & !1);
+        if w == 0 || h == 0 || left + w > stride || top + h > rows || source.len() < stride * rows + stride * rows.div_ceil(2) {
+            return None;
+        }
+        let luma = &source[top * stride + left..];
+        let chroma = &source[(rows + top / 2) * stride + left..];
+        let (width, height) = target;
+        let data = if target == (w, h) {
+            let plane = |from: &[u8], rows: usize| (0..rows).flat_map(|y| from[y * stride..][..w].to_vec()).collect::<Vec<u8>>();
+            [plane(luma, h), plane(chroma, h / 2)].concat()
+        } else {
+            [resize::<1>(luma, stride, (w, h), target), resize::<2>(chroma, stride, (w / 2, h / 2), (width / 2, height / 2))].concat()
+        };
+        Some(Picture { width, height, data })
     }
 
     pub fn to_rgb(&self) -> Vec<u8> {
@@ -139,6 +166,35 @@ mod tests {
         assert_eq!(fit(1366, 768, 1920), (1366, 768));
         assert_eq!(fit(1367, 769, 1920), (1366, 768));
         assert_eq!(fit(1440, 2560, 1920), (1080, 1920));
+    }
+
+    #[test]
+    fn the_layout_of_a_decoded_image_follows_from_its_size() {
+        assert_eq!(nv12_layout(1920 * 1088 * 3 / 2, 1920, 1088), (1920, 1088));
+        assert_eq!(nv12_layout(2048 * 1088 * 3 / 2, 1920, 1088), (2048, 1088));
+        // Eight rows that were not announced.
+        assert_eq!(nv12_layout(1920 * 1088 * 3 / 2, 1920, 1080), (1920, 1088));
+        assert_eq!(nv12_layout(10, 1920, 1080), (1920, 0));
+    }
+
+    #[test]
+    fn a_decoded_image_is_cropped_and_scaled() {
+        // 8 x 6 visible at (2, 2) of 12 x 10, in rows of 16 bytes. What is outside is 99.
+        let mut source = vec![99; 16 * 15];
+        for y in 0..6 {
+            source[(y + 2) * 16 + 2..][..8].fill(40 + y as u8);
+        }
+        for y in 0..3 {
+            source[(10 + y + 1) * 16 + 2..][..8].copy_from_slice(&[100, 200, 100, 200, 100, 200, 100, 200]);
+        }
+        let whole = Picture::from_nv12(&source, 16, 10, (2, 2), (8, 6), (8, 6)).unwrap();
+        assert_eq!((&whole.data[..8], &whole.data[40..48]), (&[40; 8][..], &[45; 8][..]));
+        assert_eq!(whole.data[48..], [100, 200].repeat(12));
+        let small = Picture::from_nv12(&source, 16, 10, (2, 2), (8, 6), (4, 2)).unwrap();
+        assert_eq!(small.data, [41, 41, 41, 41, 44, 44, 44, 44, 100, 200, 100, 200]);
+        // Sizes that do not fit the data.
+        assert!(Picture::from_nv12(&source, 16, 11, (2, 2), (8, 6), (8, 6)).is_none());
+        assert!(Picture::from_nv12(&source, 16, 10, (10, 2), (8, 6), (8, 6)).is_none());
     }
 
     #[test]

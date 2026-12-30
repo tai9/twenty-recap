@@ -58,7 +58,7 @@ const OK: &str = r#"echo '{"type":"result","is_error":false,"result":"xong","ses
 
 fn run_recap(fake: &Fake) -> (Result<()>, String) {
     let mut text = String::new();
-    let result = recap(&fake.dir, Lang::Vi, None, "Supabase", &Cancel::default(), &mut |t| text.push_str(t));
+    let result = recap(&fake.dir, Lang::Vi, None, false, "Supabase", &Cancel::default(), &mut |t| text.push_str(t));
     (result, text)
 }
 
@@ -118,7 +118,7 @@ fn cancel_kills_the_process() {
     let cancel = Cancel::default();
     let other = cancel.clone();
     let started = Instant::now();
-    let error = recap(&fake.dir, Lang::Vi, None, "", &cancel, &mut |_| other.cancel()).unwrap_err().to_string();
+    let error = recap(&fake.dir, Lang::Vi, None, false, "", &cancel, &mut |_| other.cancel()).unwrap_err().to_string();
     assert_eq!(error, "Stopped");
     assert!(started.elapsed() < Duration::from_secs(10));
     let pid = fake.read("pid");
@@ -216,7 +216,7 @@ fn run_turn(fake: &Fake, control: &Control, mode: &str, answer: impl Fn(&Request
     let (send, answers) = std::sync::mpsc::channel();
     let mut events = Vec::new();
     let turn = Turn { text: "--help là gì?", model: None, mode };
-    let result = chat(&fake.dir, Lang::Vi, &turn, control, &answers, &mut |event| {
+    let result = chat(&fake.dir, Lang::Vi, false, &turn, control, &answers, &mut |event| {
         if let Event::Ask(request) = &event
             && let Some(a) = answer(request)
         {
@@ -339,7 +339,7 @@ fn stopping_while_a_request_waits_ends_the_turn_and_the_process() {
     let (_send, answers) = std::sync::mpsc::channel();
     let turn = Turn { text: "x", model: None, mode: "manual" };
     let started = Instant::now();
-    let result = chat(&fake.dir, Lang::Vi, &turn, &control, &answers, &mut |event| {
+    let result = chat(&fake.dir, Lang::Vi, false, &turn, &control, &answers, &mut |event| {
         if matches!(event, Event::Ask(_)) {
             control.cancel.cancel();
         }
@@ -443,7 +443,7 @@ fn only_known_models_and_modes_reach_the_command_line() {
     let (_send, answers) = std::sync::mpsc::channel();
     for (model, mode) in [("--dangerously-skip-permissions", "bypassPermissions"), ("opus", "auto")] {
         let turn = Turn { text: "x", model: Some(model), mode };
-        chat(&fake.dir, Lang::Vi, &turn, &Control::default(), &answers, &mut |_| {}).unwrap();
+        chat(&fake.dir, Lang::Vi, false, &turn, &Control::default(), &answers, &mut |_| {}).unwrap();
     }
     let args = fake.read("args");
     let lines: Vec<&str> = args.lines().collect();
@@ -495,7 +495,7 @@ fn a_cancelled_recap_run_is_cleaned_up_too() {
     meeting_files(&fake.dir);
     let cancel = Cancel::default();
     let other = cancel.clone();
-    recap(&fake.dir, Lang::Vi, None, "", &cancel, &mut |_| other.cancel()).unwrap_err();
+    recap(&fake.dir, Lang::Vi, None, false, "", &cancel, &mut |_| other.cancel()).unwrap_err();
     assert_app_files_are_intact(&fake.dir);
     assert!(!fake.dir.join("export.csv").exists());
 }

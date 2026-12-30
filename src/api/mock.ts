@@ -8,11 +8,12 @@
  * update-available | update-ready | update-busy | update-no-total: a new version. It fails with
  * update-check-error (in Settings) | update-download-error | update-signature | update-location | update-install-error.
  * ?lang=vi shows the Vietnamese interface; what the backend says stays in English.
+ * Importing: every file is an audio file; `import-video` makes it a video, `import-error` refuses it, `import-fail` fails halfway.
  * Connecting Claude succeeds by itself after a few seconds; the code "wrong" is refused.
  */
 import type {
   Api, AppStatus, ChatAnswer, ChatFile, ChatMessage, ChatOptions, ChatRequest, ChatStep, Events, Language, Meeting, MeetingDetail, Segment,
-  Settings, Shot, ClaudeSetup,
+  Settings, Shot, ClaudeSetup, ImportProgress,
 } from "./types";
 import { EN, VI, EXPORT_COMMAND, SCRIPTS, type Line } from "./mock-content";
 import { createMockUpdates } from "./mock-update";
@@ -55,9 +56,9 @@ function daysAgo(days: number, hour: number, minute: number): string {
 function makeMeeting(id: string, title: string, startedAt: string, durationSec: number, extra: Partial<MeetingDetail> = {}): MeetingDetail {
   return {
     id, title, startedAt, durationSec,
-    status: "ready", error: null, hasVideo: true,
+    status: "ready", error: null, hasVideo: true, hasAudio: false, mediaKind: "video", importedAt: null,
     language: "en", segments: toSegments(EN.lines), recap: EN.recap, chat: [], shots: SHOTS,
-    videoPath: "mock/video.mp4", busy: false,
+    videoPath: "mock/video.mp4", audioPath: null, busy: false,
     chatRequests: [], chatSteps: [], chatText: "", saved: null,
     ...extra,
   };
@@ -104,6 +105,8 @@ export function createMockApi(): Api {
   let settings: Settings = { glossary: "PostHog\nHalden Freight\ncheckout_v2, p95, Priya Raman", videoRetentionDays: 30, chatModel: "default", chatMode: "edits", saveFolder: scenario === "saves" || scenario === "save-error" ? "/Users/demo/Documents/Meetings" : null, language: null, askLanguage: scenario !== "no-ask" && scenario !== "fixed-missing", meetingLanguage: scenario === "empty" ? null : scenario === "last-spanish" ? "es" : scenario === "fixed-missing" ? "de" : "en", autoUpdate: true };
   let active: MeetingDetail | null = null;
   let timer = 0;
+  let importing: ImportProgress | null = null;
+  let importCancelled = false;
   let stopDownload: (() => void) | null = null;
   let downloads = 0;
 
@@ -116,6 +119,7 @@ export function createMockApi(): Api {
       { id: 2, name: "DELL U2723QE", width: 2560, height: 1440, isMain: false },
     ],
     activeMeetingId: null,
+    importing: null,
     freeDiskBytes: scenario === "low-disk" ? 1.8e9 : 84e9,
   };
 
@@ -124,8 +128,8 @@ export function createMockApi(): Api {
   }
   const language = () => settings.language ?? machine;
   const { refresh: refreshUpdate, ...updates } = createMockUpdates(scenario, language, () => active !== null, (info) => emit("update:changed", info));
-  const summary = ({ id, title, startedAt, durationSec, status, error, hasVideo, language }: MeetingDetail): Meeting => ({
-    id, title, startedAt, durationSec, status, error, hasVideo, language,
+  const summary = ({ id, title, startedAt, durationSec, status, error, hasVideo, hasAudio, mediaKind, importedAt, language }: MeetingDetail): Meeting => ({
+    id, title, startedAt, durationSec, status, error, hasVideo, hasAudio, mediaKind, importedAt, language,
   });
   const find = (id: string) => {
     const meeting = store.get(id);
@@ -206,6 +210,37 @@ export function createMockApi(): Api {
     const path = `${settings.saveFolder}/2026-12-30 09-32 ${meeting.title.replace(/[:/]/g, "_")}`;
     update(meeting, { saved: { path, pending, error: null } });
     if (pending) void wait(6000).then(() => update(meeting, { saved: { path, pending: false, error: null } }));
+  }
+
+  const inspect = (path: string) => {
+    if (scenario === "import-error") throw "This file has no sound that can be read, so there is nothing to transcribe.";
+    const title = (path.split("/").pop() ?? "").replace(/\.[^.]*$/, "").replaceAll("_", " ");
+    return { title, mediaKind: scenario === "import-video" ? "video" as const : "audio" as const, durationSec: 2832 };
+  };
+
+  async function runImport(meeting: MeetingDetail, now: ImportProgress) {
+    const segments = toSegments((meeting.language === "vi" ? VI : EN).lines).map((s): Segment => ({ ...s, speaker: "unknown" }));
+    const stopAt = scenario === "import-fail" ? Math.ceil(segments.length / 2) : segments.length;
+    for (const [i, segment] of segments.entries()) {
+      // A recording goes first.
+      do {
+        await wait(400);
+        if (now.paused !== !!active) emit("import:progress", { ...Object.assign(now, { paused: !!active }) });
+      } while (now.paused && !importCancelled);
+      if (importCancelled || i >= stopAt) break;
+      meeting.segments.push(segment);
+      emit("transcript:segment", { meetingId: meeting.id, segment });
+      now.fraction = (i + 1) / segments.length;
+      emit("import:progress", { ...now });
+    }
+    const outcome = importCancelled ? "cancelled" : scenario === "import-fail" ? "failed" : "done";
+    importing = null;
+    if (outcome !== "done") store.delete(meeting.id);
+    emit("import:ended", { meetingId: meeting.id, outcome, error: outcome === "failed" ? "This file is damaged: it cannot be read past 00:21:40" : null });
+    if (outcome === "done") {
+      void wait(300).then(() => saveCopy(meeting));
+      void writeRecap(meeting);
+    }
   }
 
   function putStep(meeting: MeetingDetail, step: ChatStep) {
@@ -296,7 +331,7 @@ export function createMockApi(): Api {
   return {
     getStatus: async () => {
       await wait(150);
-      return { ...status, activeMeetingId: active?.id ?? null };
+      return { ...status, activeMeetingId: active?.id ?? null, importing: importing && { ...importing } };
     },
     requestPermission: async (kind) => {
       await wait(500);
@@ -354,6 +389,37 @@ export function createMockApi(): Api {
       if (active) store.delete(active.id);
       active = null;
     },
+
+    pickMediaFile: async () => {
+      await wait(400);
+      return "/Users/demo/Downloads/Weekly_sync_December.m4a";
+    },
+    inspectFile: async (path) => {
+      await wait(300);
+      return inspect(path);
+    },
+    importFile: async (path, language) => {
+      await wait(400);
+      if (!isInstalled(language)) throw "This language has not been downloaded yet.";
+      if (active) throw "A meeting is being recorded. Import the file when it is over.";
+      if (importing) throw "Another file is being imported. Wait for it to finish, or cancel it.";
+      const { title, mediaKind, durationSec } = inspect(path);
+      const video = mediaKind === "video";
+      const meeting = makeMeeting(`i${Date.now()}`, title, daysAgo(3, 11, 15), durationSec, {
+        language, status: "transcribing", segments: [], recap: null, importedAt: new Date().toISOString(), mediaKind,
+        hasVideo: video, hasAudio: !video, shots: video ? SHOTS : [], videoPath: video ? "mock/video.mp4" : null, audioPath: video ? null : "mock/video.mp4",
+      });
+      store.set(meeting.id, meeting);
+      importCancelled = false;
+      importing = { meetingId: meeting.id, fraction: 0, paused: false };
+      void runImport(meeting, importing);
+      return summary(meeting);
+    },
+    cancelImport: async () => {
+      importCancelled = true;
+      while (importing) await wait(50);
+    },
+    onFileDrag: () => () => {},
 
     listMeetings: async () => {
       await wait(250);
