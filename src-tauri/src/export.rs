@@ -4,7 +4,7 @@ use crate::files;
 use crate::jobs::Counted;
 use crate::logic::is_processing;
 use crate::state::{self, emit, lock};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use chrono::DateTime;
 use recap_core::model::{Meeting, MeetingStatus};
 use serde::Serialize;
@@ -21,34 +21,96 @@ pub struct Saved {
     /// The transcript or the recap is still being written; it is added when done.
     pub pending: bool,
     pub error: Option<String>,
+    #[serde(skip)]
+    print: Print,
 }
 
-/// Asks where to, then copies. False when the user cancelled.
-pub fn save(app: &AppHandle, id: &str) -> Result<bool> {
+/// Tells whether the user changed something in a copy: its files, and its transcript and recap.
+type Print = (files::Snapshot, [Option<Vec<u8>>; 2]);
+
+fn print(folder: &Path) -> Print {
+    (files::snapshot(folder), ["transcript.md", "recap.md"].map(|f| fs::read(folder.join(f)).ok()))
+}
+
+/// Asks for the folder that recordings are copied to and remembers it. None when the user cancelled.
+pub fn pick_folder(app: &AppHandle) -> Result<Option<PathBuf>> {
     let state = state::get(app);
-    if state.store.get(id)?.status == MeetingStatus::Recording {
-        bail!("Buổi này đang được ghi.");
+    let mut dialog = app.dialog().file();
+    if let Some(current) = remembered(app).filter(|f| f.is_dir()) {
+        dialog = dialog.set_directory(current);
     }
-    let Some(picked) = app.dialog().file().blocking_pick_folder() else { return Ok(false) };
-    let parent = picked.into_path().context("Không đọc được đường dẫn đã chọn")?;
-    let inside = |root: &Path| dunce::canonicalize(root).ok().zip(dunce::canonicalize(&parent).ok()).is_some_and(|(r, p)| p.starts_with(r));
+    let Some(picked) = dialog.blocking_pick_folder() else { return Ok(None) };
+    let folder = picked.into_path().context("Không đọc được đường dẫn đã chọn")?;
+    let inside = |root: &Path| dunce::canonicalize(root).ok().zip(dunce::canonicalize(&folder).ok()).is_some_and(|(r, p)| p.starts_with(r));
     if inside(&state.data_dir) {
         bail!("Đây là thư mục riêng của app. Hãy chọn thư mục khác.");
     }
+    let mut settings = state.store.settings();
+    settings.save_folder = Some(folder.to_str().context("Tên thư mục có ký tự không đọc được")?.to_string());
+    state.store.save_settings(&settings).context("Không lưu được cài đặt")?;
+    Ok(Some(folder))
+}
+
+fn remembered(app: &AppHandle) -> Option<PathBuf> {
+    state::get(app).store.settings().save_folder.map(PathBuf::from)
+}
+
+/// Copies to the remembered folder; asks only when there is none yet or it is gone. False when the user cancelled.
+pub fn save(app: &AppHandle, id: &str) -> Result<bool> {
+    if state::get(app).store.get(id)?.status == MeetingStatus::Recording {
+        bail!("Buổi này đang được ghi.");
+    }
+    let folder = match remembered(app).filter(|f| f.is_dir()) {
+        Some(folder) => folder,
+        None => match pick_folder(app)? {
+            Some(folder) => folder,
+            None => return Ok(false),
+        },
+    };
+    save_to(app, id, &folder)?;
+    Ok(true)
+}
+
+/// Right after a recording, without asking. A failure is shown in the meeting.
+pub fn save_recording(app: &AppHandle, id: &str) {
+    let Some(folder) = remembered(app) else { return };
+    let result = if folder.is_dir() { save_to(app, id, &folder) } else { Err(anyhow!("Không thấy thư mục {}.", folder.display())) };
+    if let Err(e) = result {
+        report("save recording", &e);
+        let state = state::get(app);
+        lock(&state.saves).insert(id.to_string(), Saved { path: folder, pending: false, error: Some(format!("{e:#}")), print: Print::default() });
+        if let Ok(meeting) = state.store.get(id) {
+            emit(app, "meeting:updated", &meeting);
+        }
+    }
+}
+
+fn save_to(app: &AppHandle, id: &str, parent: &Path) -> Result<()> {
+    let state = state::get(app);
     let _counted = Counted::new(app);
     // Held while copying: a recap that ends meanwhile then finds this copy and completes it.
     let mut saves = lock(&state.saves);
     let meeting = state.store.get(id)?;
     let pending = is_processing(meeting.status);
-    let path = new_folder(&parent, &folder_name(&meeting))?;
-    if let Err(e) = copy(&state.store.dir(id)?, &path, !pending) {
-        let _ = fs::remove_dir_all(&path);
-        return Err(e);
-    }
-    saves.insert(id.to_string(), Saved { path, pending, error: None });
+    let (dir, name) = (state.store.dir(id)?, folder_name(&meeting));
+    // Saving again brings the same copy up to date, unless the user has worked on it.
+    let earlier = saves.get(id).filter(|s| s.error.is_none() && s.path.parent() == Some(parent) && s.path.is_dir() && print(&s.path) == s.print);
+    let path = if let Some(saved) = earlier {
+        copy(&dir, &saved.path, !pending)?;
+        retitled(&saved.path, &name)
+    } else {
+        let path = new_folder(parent, &name)?;
+        if let Err(e) = copy(&dir, &path, !pending) {
+            let _ = fs::remove_dir_all(&path);
+            return Err(e);
+        }
+        path
+    };
+    let print = print(&path);
+    saves.insert(id.to_string(), Saved { path, pending, error: None, print });
     drop(saves);
     emit(app, "meeting:updated", &meeting);
-    Ok(true)
+    Ok(())
 }
 
 /// Adds what was still being written when the user saved.
@@ -66,7 +128,10 @@ pub fn complete(app: &AppHandle, id: &str) {
         copy(&dir, &saved.path, true)
     });
     match result {
-        Ok(()) => saved.path = retitled(&saved.path, &folder_name(&meeting)),
+        Ok(()) => {
+            saved.path = retitled(&saved.path, &folder_name(&meeting));
+            saved.print = print(&saved.path);
+        }
         Err(e) => {
             saved.error = Some(format!("{e:#}"));
             report("complete saved copy", e);
@@ -114,8 +179,9 @@ fn copy(meeting: &Path, to: &Path, with_recap: bool) -> Result<()> {
     for file in found {
         let (from, to) = (meeting.join(&file), to.join(&file));
         let Ok(meta) = fs::symlink_metadata(&from) else { continue };
-        // The first pass already brought the video and the screenshots, which no longer change.
-        let done = !file.ends_with("transcript.md") && fs::metadata(&to).is_ok_and(|t| t.len() == meta.len());
+        // The video and the screenshots no longer change once they are there.
+        let fixed = file == Path::new("video.mp4") || file.starts_with("shots");
+        let done = fixed && fs::metadata(&to).is_ok_and(|t| t.len() == meta.len());
         if !meta.is_file() || done {
             continue;
         }
@@ -171,6 +237,11 @@ mod tests {
         for private in ["meeting.json", "chat.json", "capture.log", ".renamed"] {
             assert!(!to.join(private).exists(), "{private}");
         }
+
+        let before = print(&to);
+        assert_eq!(print(&to), before);
+        fs::write(to.join("recap.md"), "edited by the user").unwrap();
+        assert_ne!(print(&to), before);
 
         // Nothing already there is overwritten: not by a second copy, not by the new title.
         assert_eq!(new_folder(&parent, "x").unwrap(), parent.join("x (2)"));

@@ -74,9 +74,10 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
     );
   }
 
-  const save = () => {
+  const save = (elsewhere: boolean) => {
     setSaving(true);
     void attempt(async () => {
+      if (elsewhere && !(await api.pickSaveFolder())) return;
       if (!(await api.saveMeeting(id))) return;
       setHiddenCopy(null);
       await state.refetch();
@@ -95,7 +96,7 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
               <Icon name={copied ? "check" : "copy"} size={16} />{copied ? t.common.copied : t.common.copy}
             </Button>
           )}
-          <Button look="bare" title={t.meeting.saveHint} disabled={saving || detail.status === "recording"} onClick={save}>
+          <Button look="bare" title={t.meeting.saveHint} disabled={saving || detail.status === "recording"} onClick={() => save(false)}>
             <Icon name="folder" size={16} />{saving ? t.meeting.saving : t.meeting.save}
           </Button>
           <MoreMenu
@@ -126,7 +127,7 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
           {notice && showNotice && <ErrorNote title={t.recording.interrupted} message={notice} onClose={() => setShowNotice(false)} />}
           {state.error && <ErrorNote message={state.error} onRetry={() => void state.refetch()} />}
           {saved && saved.path !== hiddenCopy && (
-            <SavedNote saved={saved} onOpen={() => void attempt(() => api.revealSaved(id))} onClose={() => setHiddenCopy(saved.path)} />
+            <SavedNote saved={saved} busy={saving} onElsewhere={() => save(true)} onOpen={() => void attempt(() => api.revealSaved(id))} onClose={() => setHiddenCopy(saved.path)} />
           )}
           {asking === "rewrite" && (
             <Confirm title={t.meeting.rewriteAsk} body={t.meeting.rewriteBody} confirm={t.meeting.rewriteConfirm} onCancel={() => setAsking(null)}
@@ -156,8 +157,11 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
   );
 }
 
-function SavedNote({ saved, onOpen, onClose }: { saved: SavedCopy; onOpen: () => void; onClose: () => void }) {
-  if (saved.error) return <ErrorNote title={t.meeting.savedIncomplete} message={saved.error} onClose={onClose} />;
+function SavedNote({ saved, busy, onElsewhere, onOpen, onClose }: {
+  saved: SavedCopy; busy: boolean; onElsewhere: () => void; onOpen: () => void; onClose: () => void;
+}) {
+  const elsewhere = <Button look={saved.error ? "strong" : "bare"} className="h-9" disabled={busy} onClick={onElsewhere}>{t.meeting.changeFolder}</Button>;
+  if (saved.error) return <ErrorNote title={t.meeting.saveFailed} message={saved.error} onClose={onClose}>{elsewhere}</ErrorNote>;
   return (
     <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-side p-3">
       <Icon name="check" />
@@ -166,6 +170,7 @@ function SavedNote({ saved, onOpen, onClose }: { saved: SavedCopy; onOpen: () =>
         {saved.pending && <p className="text-ink-2">{t.meeting.savedPending}</p>}
       </div>
       <div className="flex gap-1">
+        {elsewhere}
         <Button onClick={onOpen}>{t.meeting.reveal}</Button>
         <Button look="bare" className="h-9" aria-label={t.common.close} onClick={onClose}><Icon name="close" size={16} /></Button>
       </div>

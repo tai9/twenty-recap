@@ -1,7 +1,7 @@
 /**
  * Fake backend for `pnpm dev` in a plain browser. Pick a case with ?scenario=
  * In the chat: "excel" asks to run a command and makes a file, "email" asks a question, "sửa" edits the recap.
- * empty | no-permission | no-mic | no-claude | logged-out | setup-error | failed | low-disk | load-error | save-error
+ * empty | no-permission | no-mic | no-claude | logged-out | setup-error | failed | low-disk | load-error | saves | save-error
  * Connecting Claude succeeds by itself after a few seconds; the code "sai" is refused.
  */
 import type {
@@ -183,7 +183,7 @@ export function createMockApi(): Api {
   /** Open requests, by request id; null means the turn was stopped. */
   const waiting = new Map<string, (answer: ChatAnswer | null) => void>();
   const always = new Set<string>();
-  let settings: Settings = { glossary: "PostHog\nLotus Logistics\ncheckout_v2, MoMo, CSKH", videoRetentionDays: 30, chatModel: "default", chatMode: "edits" };
+  let settings: Settings = { glossary: "PostHog\nLotus Logistics\ncheckout_v2, MoMo, CSKH", videoRetentionDays: 30, chatModel: "default", chatMode: "edits", saveFolder: scenario === "saves" || scenario === "save-error" ? "/Users/demo/Documents/Cuộc họp" : null };
   let active: MeetingDetail | null = null;
   let timer = 0;
 
@@ -275,6 +275,15 @@ export function createMockApi(): Api {
       ? { status: "recap_failed", error, busy: false }
       : { status: "ready", recap: RECAP.replace(/^# .*$/m, `# ${meeting.title}`), busy: false });
     emit("claude:done", { meetingId: meeting.id, kind: "recap", error });
+  }
+
+  function saveCopy(meeting: MeetingDetail) {
+    if (!settings.saveFolder) return;
+    if (scenario === "save-error") return update(meeting, { saved: { path: settings.saveFolder, pending: false, error: `Không thấy thư mục ${settings.saveFolder}.` } });
+    const pending = meeting.status === "transcribing" || meeting.status === "recapping";
+    const path = `${settings.saveFolder}/2026-12-30 09-32 ${meeting.title.replace(/[:/]/g, "_")}`;
+    update(meeting, { saved: { path, pending, error: null } });
+    if (pending) void wait(6000).then(() => update(meeting, { saved: { path, pending: false, error: null } }));
   }
 
   function putStep(meeting: MeetingDetail, step: ChatStep) {
@@ -410,6 +419,7 @@ export function createMockApi(): Api {
       await wait(700);
       active = null;
       update(meeting, { status: "transcribing", hasVideo: true, videoPath: "mock/video.mp4" });
+      void wait(300).then(() => saveCopy(meeting));
       void wait(2500).then(() => writeRecap(Object.assign(meeting, { shots: SHOTS })));
       return summary(meeting);
     },
@@ -441,14 +451,14 @@ export function createMockApi(): Api {
       throw "Chỉ mở được thư mục trong app thật.";
     },
 
+    pickSaveFolder: async () => {
+      await wait(400);
+      return (settings.saveFolder = "/Users/demo/Documents/Cuộc họp");
+    },
     saveMeeting: async (id) => {
       await wait(900);
-      if (scenario === "save-error") throw "Không chép được video.mp4 vào thư mục đã chọn: ổ đĩa đầy";
-      const meeting = find(id);
-      const pending = meeting.status === "transcribing" || meeting.status === "recapping";
-      const path = `/Users/demo/Documents/Cuộc họp/2026-12-30 09-32 ${meeting.title.replace(/[:/]/g, "_")}`;
-      update(meeting, { saved: { path, pending, error: null } });
-      if (pending) void wait(6000).then(() => update(meeting, { saved: { path, pending: false, error: null } }));
+      settings.saveFolder ??= "/Users/demo/Documents/Cuộc họp";
+      saveCopy(find(id));
       return true;
     },
     revealSaved: async () => {

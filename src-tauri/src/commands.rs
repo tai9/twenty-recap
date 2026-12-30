@@ -148,10 +148,16 @@ pub async fn reveal_meeting(app: AppHandle, id: String) -> Reply<()> {
     .await
 }
 
-/// Copies the meeting to a folder the user picks. False when cancelled.
+/// Copies the meeting to the remembered folder, asking for one first if needed. False when cancelled.
 #[tauri::command]
 pub async fn save_meeting(app: AppHandle, id: String) -> Reply<bool> {
     blocking(move || export::save(&app, &id)).await
+}
+
+/// Picks the folder that recordings are copied to. None when cancelled.
+#[tauri::command]
+pub async fn pick_save_folder(app: AppHandle) -> Reply<Option<std::path::PathBuf>> {
+    blocking(move || export::pick_folder(&app)).await
 }
 
 #[tauri::command]

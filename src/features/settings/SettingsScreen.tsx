@@ -58,6 +58,15 @@ export function SettingsScreen({ onBack, onError }: { onBack: () => void; onErro
     timer.current = window.setTimeout(() => void save(), 600);
   };
 
+  const pickFolder = async () => {
+    try {
+      const saveFolder = await api.pickSaveFolder();
+      if (saveFolder) change({ saveFolder });
+    } catch (e) {
+      onError(errorText(e));
+    }
+  };
+
   const days = value && !DAYS.includes(value.videoRetentionDays) ? [value.videoRetentionDays, ...DAYS] : DAYS;
   return (
     <main className="flex h-full flex-col" onKeyDown={(e) => e.key === "Escape" && onBack()}>
@@ -86,6 +95,15 @@ export function SettingsScreen({ onBack, onError }: { onBack: () => void; onErro
                 onChange={(e) => change({ glossary: e.target.value })}
                 className="scroll block w-full resize-none rounded-lg border border-control bg-page p-3 text-[15px] leading-6 focus-visible:outline-offset-0"
               />
+              <section className="mt-8" aria-labelledby="folder">
+                <h2 id="folder" className="text-base font-semibold">{t.settings.folder}</h2>
+                <p className="mb-3 text-ink-2">{t.settings.folderBody}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className={`selectable min-w-48 flex-1 break-all ${value.saveFolder ? "" : "text-ink-2"}`}>{value.saveFolder ?? t.settings.folderNone}</p>
+                  {value.saveFolder && <Button look="bare" className="h-9" onClick={() => change({ saveFolder: null })}>{t.settings.folderClear}</Button>}
+                  <Button onClick={() => void pickFolder()}>{value.saveFolder ? t.settings.folderChange : t.settings.folderPick}</Button>
+                </div>
+              </section>
               <fieldset className="mt-8">
                 <legend className="text-base font-semibold">{t.settings.retention}</legend>
                 <p className="mb-3 text-ink-2">{t.settings.retentionBody}</p>

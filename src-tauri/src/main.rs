@@ -85,6 +85,7 @@ fn main() {
             commands::delete_meeting,
             commands::reveal_meeting,
             commands::save_meeting,
+            commands::pick_save_folder,
             commands::reveal_saved,
             commands::run_recap,
             commands::send_chat,

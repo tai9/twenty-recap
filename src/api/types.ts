@@ -169,6 +169,8 @@ export interface Settings {
   /** Last used in the chat. */
   chatModel: ChatModel;
   chatMode: ChatMode;
+  /** Every recording is also copied here; null: only kept in the app. */
+  saveFolder: string | null;
 }
 
 export interface Events {
@@ -207,8 +209,10 @@ export interface Api {
   /** Moves the folder to the Trash. */
   deleteMeeting(id: string): Promise<void>;
   revealMeeting(id: string): Promise<void>;
-  /** Asks for a folder and copies the video, transcript, recap and files there. False when cancelled. */
+  /** Copies the video, transcript, recap and files to the remembered folder; asks when there is none yet. False when cancelled. */
   saveMeeting(id: string): Promise<boolean>;
+  /** Asks for the folder recordings are copied to and remembers it. Null when cancelled. */
+  pickSaveFolder(): Promise<string | null>;
   revealSaved(id: string): Promise<void>;
 
   /** Writes the recap again from the transcript. */

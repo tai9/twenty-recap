@@ -18,6 +18,7 @@ const tauriApi: Api = {
   deleteMeeting: (id) => invoke("delete_meeting", { id }),
   revealMeeting: (id) => invoke("reveal_meeting", { id }),
   saveMeeting: (id) => invoke("save_meeting", { id }),
+  pickSaveFolder: () => invoke("pick_save_folder"),
   revealSaved: (id) => invoke("reveal_saved", { id }),
   runRecap: (id) => invoke("run_recap", { id }),
   sendChat: (id, text, options) => invoke("send_chat", { id, text, options }),
