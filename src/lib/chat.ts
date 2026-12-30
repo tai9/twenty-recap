@@ -5,7 +5,7 @@ import { t } from "../strings";
 /** Last part of a macOS or Windows path. */
 export const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
 
-/** 8640 -> "8,6 KB" */
+/** 8640 -> "8.6 KB" */
 export function formatBytes(bytes: number): string {
   if (bytes < 1000) return `${bytes} B`;
   const [value, unit] = bytes < 1e6 ? [bytes / 1e3, "KB"] : bytes < 1e9 ? [bytes / 1e6, "MB"] : [bytes / 1e9, "GB"];

@@ -7,6 +7,7 @@ mod commands;
 mod export;
 mod files;
 mod jobs;
+mod languages;
 mod logic;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -18,6 +19,7 @@ mod state;
 mod watch;
 
 use crate::applog::report;
+use recap_core::languages::ModelFolders;
 use recap_core::store::Store;
 use std::path::Path;
 use tauri::{Manager, RunEvent, WindowEvent};
@@ -27,6 +29,7 @@ fn setup(app: &mut tauri::App) -> anyhow::Result<()> {
     applog::init(&data_dir);
     std::fs::create_dir_all(data_dir.join("meetings"))?;
     let store = Store::open(&data_dir)?;
+    recap_lang::set(logic::ui_language(&store.settings()));
     // Before the window asks for the list. A broken meeting must not keep the app from opening.
     let recovered = store.recover().unwrap_or_else(|e| {
         report("recover", e);
@@ -47,7 +50,9 @@ fn setup(app: &mut tauri::App) -> anyhow::Result<()> {
     let source = cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")));
     // The speech library cannot be trusted with a `\\?\` path, which Windows may give here.
     let models = logic::models_dir(dunce::simplified(&app.path().resource_dir()?), source);
-    app.manage(state::App::new(store, data_dir, models));
+    let downloaded = data_dir.join("models");
+    recap_core::download::clean(&downloaded);
+    app.manage(state::App::new(store, data_dir, ModelFolders { bundled: models, downloaded }));
     watch::spawn(app.handle().clone());
     Ok(())
 }
@@ -103,6 +108,11 @@ fn main() {
             commands::open_desktop_download,
             commands::get_settings,
             commands::save_settings,
+            commands::reset_settings,
+            commands::get_language,
+            commands::list_meeting_languages,
+            commands::prepare_language,
+            commands::cancel_language_download,
         ]);
     // Windows apps have no application menu; its close button and Alt+F4 go through `CloseRequested`.
     #[cfg(target_os = "macos")]
@@ -127,6 +137,7 @@ fn main() {
                 quit::finish_work(app);
             }
             setup::stop(app);
+            state::get(app).languages.stop();
             // Leave no Claude process behind. An unfinished recap can be written again next time.
             state::get(app).stop_claude();
         }

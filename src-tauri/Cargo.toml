@@ -2,7 +2,7 @@
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 
 [workspace.dependencies]
@@ -30,6 +30,7 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
+recap-lang = { path = "crates/lang" }
 recap-core = { path = "crates/core" }
 recap-claude = { path = "crates/claude" }
 recap-capture = { path = "crates/capture" }

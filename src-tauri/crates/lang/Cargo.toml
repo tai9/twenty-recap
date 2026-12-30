@@ -1,0 +1,8 @@
+[package]
+name = "recap-lang"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+sys-locale = "0.3"

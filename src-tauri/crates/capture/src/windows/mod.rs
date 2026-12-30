@@ -14,6 +14,7 @@ use crate::shared::session::{self, Latest, Message, OnEvent};
 use crate::shared::timeline::AwakeClock;
 use crate::{Display, Kind, Options, Permission, Track};
 use anyhow::{Context, Result, anyhow, bail};
+use recap_lang::{tr, trf};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -38,7 +39,7 @@ fn explain(what: &str, e: windows::core::Error) -> anyhow::Error {
 struct Com;
 impl Com {
     fn new() -> Result<Com> {
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().map_err(|e| explain("Không khởi động được COM", e))?;
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().map_err(|e| explain(tr!("Could not start COM", "Không khởi động được COM"), e))?;
         Ok(Com)
     }
 }
@@ -128,10 +129,10 @@ pub struct Recorder {
 impl Recorder {
     pub fn start(o: Options, on_event: OnEvent) -> Result<Recorder> {
         if o.video_path.exists() {
-            bail!("Đã có sẵn một video ở chỗ lưu cuộc họp này, nên không ghi đè.");
+            bail!(tr!("There is already a video where this meeting is saved, so it was not overwritten.", "Đã có sẵn một video ở chỗ lưu cuộc họp này, nên không ghi đè."));
         }
-        let dir = o.video_path.parent().context("Đường dẫn lưu cuộc họp không hợp lệ.")?;
-        std::fs::create_dir_all(dir).and_then(|_| std::fs::create_dir_all(&o.shots_dir)).context("Không tạo được thư mục cuộc họp")?;
+        let dir = o.video_path.parent().context(tr!("The folder for saving this meeting is not valid.", "Đường dẫn lưu cuộc họp không hợp lệ."))?;
+        std::fs::create_dir_all(dir).and_then(|_| std::fs::create_dir_all(&o.shots_dir)).context(tr!("Could not create the meeting folder", "Không tạo được thư mục cuộc họp"))?;
         let log = Arc::new(Log::open(&dir.join("capture.log")));
         let shared = Shared { clock: Arc::new(Clock::new()), log: log.clone(), stop: Arc::default() };
         let (inbox, messages) = channel();
@@ -158,7 +159,7 @@ impl Recorder {
             let (shared, inbox, latest) = (shared.clone(), inbox.clone(), latest.clone());
             spawn("recap-screen", move || screen::run(display, &shared, &latest, &inbox, ready))?
         });
-        let size = started.recv_timeout(Duration::from_secs(15)).context("Windows không phản hồi khi ghi màn hình. Hãy thử lại.")??;
+        let size = started.recv_timeout(Duration::from_secs(15)).context(tr!("Windows did not respond to the screen recording request. Try again.", "Windows không phản hồi khi ghi màn hình. Hãy thử lại."))??;
 
         let (ready, started) = channel();
         let path = video.to_path_buf();
@@ -173,7 +174,7 @@ impl Recorder {
             }
             drop(com);
         })?);
-        started.recv_timeout(Duration::from_secs(15)).context("Không tạo được file video: Windows không phản hồi.")??;
+        started.recv_timeout(Duration::from_secs(15)).context(tr!("Could not create the video file: Windows did not respond.", "Không tạo được file video: Windows không phản hồi."))??;
 
         shared.clock.start();
         for track in [Track::System, Track::Mic] {
@@ -215,7 +216,7 @@ impl Recorder {
                 let _ = session.join();
                 result
             }
-            Err(e) => Err(anyhow!("Không đóng được file video ({e}).")),
+            Err(e) => Err(anyhow!(trf!("Could not close the video file ({e}).", "Không đóng được file video ({e})."))),
         };
         self.shared.log.line(format!("stopped: {result:?}"));
         result
@@ -232,5 +233,5 @@ impl Drop for Recorder {
 }
 
 fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>> {
-    std::thread::Builder::new().name(name.into()).spawn(body).context("Không tạo được luồng ghi")
+    std::thread::Builder::new().name(name.into()).spawn(body).context(tr!("Could not start the recording thread", "Không tạo được luồng ghi"))
 }

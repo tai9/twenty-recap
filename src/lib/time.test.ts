@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { formatClock, parseClock, splitTimestamps } from "./time";
+import { afterEach, describe, expect, it } from "vitest";
+import { setLanguage } from "../strings";
+import { formatClock, formatDay, formatDuration, formatTime, parseClock, splitTimestamps } from "./time";
 
 describe("clock", () => {
   it("round-trips the two shapes used in recaps", () => {
@@ -30,5 +31,25 @@ describe("splitTimestamps", () => {
   it("leaves other brackets and invalid times as text", () => {
     expect(splitTimestamps("[x] 12:40 [1:99:00]")).toEqual([{ kind: "text", text: "[x] 12:40 [1:99:00]" }]);
     expect(splitTimestamps("")).toEqual([]);
+  });
+});
+
+describe("dates and durations", () => {
+  afterEach(() => setLanguage("en"));
+  const now = new Date(2026, 11, 30, 12);
+  const at = (...parts: [number, number, number]) => formatDay(new Date(...parts, 9, 5).toISOString(), now);
+
+  it("follow the language, also after a switch", () => {
+    expect([at(2026, 11, 30), at(2026, 11, 29), at(2026, 11, 22), at(2025, 11, 30)]).toEqual(["Today", "Yesterday", "Tuesday, December 22", "Tuesday, December 30, 2025"]);
+    expect(formatDuration(4380)).toBe("1 hr 13 min");
+    setLanguage("vi");
+    expect([at(2026, 11, 30), at(2026, 11, 22)]).toEqual(["Hôm nay", "Thứ Ba, 22/12"]);
+    expect(formatDuration(4380)).toBe("1 giờ 13 phút");
+  });
+  it("use a 24-hour clock in both", () => {
+    const iso = new Date(2026, 11, 30, 16, 5).toISOString();
+    expect(formatTime(iso)).toBe("16:05");
+    setLanguage("vi");
+    expect(formatTime(iso)).toBe("16:05");
   });
 });

@@ -53,7 +53,7 @@ export function VideoTab({ detail, seek, onJump }: { detail: MeetingDetail; seek
         }}
         className="mx-6 aspect-video max-h-[60%] shrink-0 rounded-lg bg-black"
       />
-      <div className="scroll mt-2 min-h-0 flex-1 px-6 pb-6"><Transcript segments={detail.segments} focusAt={line} onJump={onJump} /></div>
+      <div className="scroll mt-2 min-h-0 flex-1 px-6 pb-6"><Transcript segments={detail.segments} language={detail.language} focusAt={line} onJump={onJump} /></div>
     </div>
   );
 }

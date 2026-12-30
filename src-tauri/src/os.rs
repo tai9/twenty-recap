@@ -1,6 +1,7 @@
 //! What differs between the systems: opening things with them, and the free disk space.
 use anyhow::{Result, bail};
 use recap_capture::Kind;
+use recap_lang::tr;
 use std::path::Path;
 
 #[cfg(not(windows))]
@@ -10,9 +11,9 @@ mod system {
     use std::ffi::OsStr;
 
     fn run(args: &[&OsStr]) -> Result<()> {
-        let status = std::process::Command::new("open").args(args).status().context("Không mở được")?;
+        let status = std::process::Command::new("open").args(args).status().context(tr!("Could not open it", "Không mở được"))?;
         if !status.success() {
-            bail!("Không mở được.");
+            bail!(tr!("Could not open it.", "Không mở được."));
         }
         Ok(())
     }
@@ -84,7 +85,7 @@ mod system {
         };
         // Up to 32 is an error code.
         if result <= 32 {
-            bail!("Không mở được (mã {result}).");
+            bail!(recap_lang::trf!("Could not open it (code {result}).", "Không mở được (mã {result})."));
         }
         Ok(())
     }
@@ -108,7 +109,7 @@ mod system {
             AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_FRIENDLYAPPNAME, protocol.as_ptr(), null(), name.as_mut_ptr(), &mut length)
         };
         if found < 0 {
-            bail!("Máy chưa có ứng dụng mở được link này.");
+            bail!(tr!("No app on this computer can open this link.", "Máy chưa có ứng dụng mở được link này."));
         }
         Ok(())
     }

@@ -7,6 +7,7 @@ use crate::shared::picture::Picture;
 use crate::shared::session::{FRAMES_PER_SECOND, Movie};
 use crate::shared::timeline::MIX_RATE;
 use anyhow::Result;
+use recap_lang::tr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,7 +26,7 @@ const AUDIO_BYTES_PER_SECOND: u32 = 12_000;
 pub struct Foundation;
 impl Foundation {
     pub fn new() -> Result<Foundation> {
-        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(|e| explain("Không khởi động được Media Foundation", e))?;
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(|e| explain(tr!("Could not start Media Foundation", "Không khởi động được Media Foundation"), e))?;
         Ok(Foundation)
     }
 }
@@ -50,7 +51,7 @@ pub struct Mp4 {
 impl Mp4 {
     pub fn create(path: &Path, size: (usize, usize), log: Arc<Log>) -> Result<Mp4> {
         let foundation = Foundation::new()?;
-        let open = |container| open(path, container, size, &log).map_err(|e| explain("Không tạo được file video", e));
+        let open = |container| open(path, container, size, &log).map_err(|e| explain(tr!("Could not create the video file", "Không tạo được file video"), e));
         let (fragmented, (writer, video, audio)) = match open(&MFTranscodeContainerType_FMPEG4) {
             Ok(opened) => (true, opened),
             Err(e) => {
@@ -181,19 +182,19 @@ impl Movie for Mp4 {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.write(self.video, &picture.data, time, duration).map_err(|e| explain("ghi hình", e))
+        self.write(self.video, &picture.data, time, duration).map_err(|e| explain(tr!("Could not write the video", "ghi hình"), e))
     }
 
     fn sound(&mut self, samples: &[f32]) -> Result<()> {
         let data: Vec<u8> = samples.iter().flat_map(|s| ((s * 32767.0) as i16).to_le_bytes()).collect();
         let start = self.samples as f64 / MIX_RATE;
         self.samples += samples.len() as u64;
-        self.write(self.audio, &data, start, samples.len() as f64 / MIX_RATE).map_err(|e| explain("ghi tiếng", e))
+        self.write(self.audio, &data, start, samples.len() as f64 / MIX_RATE).map_err(|e| explain(tr!("Could not write the audio", "ghi tiếng"), e))
     }
 
     fn close(self, duration: f64) -> Result<()> {
         let Mp4 { writer, path, log, fragmented, skipped, foundation, .. } = self;
-        let result = unsafe { writer.Finalize() }.map_err(|e| explain("đóng file", e));
+        let result = unsafe { writer.Finalize() }.map_err(|e| explain(tr!("Could not close the video file", "đóng file"), e));
         // Releases the file.
         drop(writer);
         drop(foundation);

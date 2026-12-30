@@ -2,8 +2,15 @@ import type { AppStatus, ClaudeSetup } from "../api/types";
 
 export type ConnectView = "hidden" | "install" | "login" | "checking" | "installing" | "signing_in" | "error" | "connected";
 
-/** How the backend's message begins when Claude refuses the account. */
-const SIGNED_OUT = "Claude chưa đăng nhập";
+/**
+ * Recognised by the backend's words, in both languages: a saved message keeps the language it was written in.
+ * How it begins when Claude refuses the account.
+ */
+const SIGNED_OUT = ["Claude is not signed in", "Claude chưa đăng nhập"];
+/** Part of it when Claude Desktop cannot be opened. */
+const NO_DESKTOP = ["Install Claude Desktop", "Hãy cài Claude Desktop"];
+
+export const needsDesktop = (message: string) => NO_DESKTOP.some((words) => message.includes(words));
 
 /** What the connect card shows. `failure` is the error of the recap or chat next to it. */
 export function connectView(claude: AppStatus["claude"] | undefined, setup: ClaudeSetup, failure?: string | null): ConnectView {
@@ -13,5 +20,5 @@ export function connectView(claude: AppStatus["claude"] | undefined, setup: Clau
   if (claude === "logged_out") return "login";
   if (claude !== "ready") return "hidden";
   if (phase === "done") return "connected";
-  return failure?.startsWith(SIGNED_OUT) ? "login" : "hidden";
+  return failure && SIGNED_OUT.some((words) => failure.startsWith(words)) ? "login" : "hidden";
 }

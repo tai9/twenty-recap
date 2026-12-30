@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Settings } from "../../api";
+import type { Settings } from "../../api";
 import { errorText } from "../../lib/errors";
+import { readSettings, updateSettings } from "../../lib/settings";
 
 type Choice = Pick<Settings, "chatModel" | "chatMode">;
 
@@ -11,7 +12,7 @@ export function useChatOptions(onError: (message: string) => void) {
   const touched = useRef(false);
 
   useEffect(() => {
-    api.getSettings().then(
+    readSettings().then(
       ({ chatModel, chatMode }) => {
         if (!touched.current) setChoice({ chatModel, chatMode });
       },
@@ -21,10 +22,9 @@ export function useChatOptions(onError: (message: string) => void) {
 
   const change = async (patch: Partial<Choice>) => {
     touched.current = true;
-    const next = { ...choice, ...patch };
-    setChoice(next);
+    setChoice({ ...choice, ...patch });
     try {
-      await api.saveSettings({ ...(await api.getSettings()), ...next });
+      await updateSettings(patch);
     } catch (e) {
       onError(errorText(e));
     }

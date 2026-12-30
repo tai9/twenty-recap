@@ -2,8 +2,11 @@
 use crate::applog::report;
 use anyhow::{Context, Result, anyhow, bail};
 use recap_claude::Cancel;
+use crate::languages::Downloads;
+use recap_core::languages::ModelFolders;
 use recap_core::model::{Meeting, MeetingStatus};
 use recap_core::store::Store;
+use recap_lang::tr;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -16,7 +19,8 @@ const RENAMED: &str = ".renamed";
 pub struct App {
     pub store: Store,
     pub data_dir: PathBuf,
-    pub models_dir: PathBuf,
+    pub models: ModelFolders,
+    pub languages: Downloads,
     pub recording: Mutex<Slot>,
     /// Signalled whenever `recording` or `transcribing` changes.
     pub changed: Condvar,
@@ -59,11 +63,12 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl App {
-    pub fn new(store: Store, data_dir: PathBuf, models_dir: PathBuf) -> Self {
+    pub fn new(store: Store, data_dir: PathBuf, models: ModelFolders) -> Self {
         App {
             store,
             data_dir,
-            models_dir,
+            models,
+            languages: Downloads::default(),
             recording: Mutex::new(Slot::Idle),
             changed: Condvar::new(),
             transcribing: Mutex::new(0),
@@ -85,7 +90,7 @@ impl App {
     pub fn claim(&self, id: &str) -> Result<Cancel> {
         let mut runs = lock(&self.claude);
         if runs.contains_key(id) {
-            bail!("Claude đang xử lý buổi họp này, hãy đợi hoặc bấm dừng.");
+            bail!(tr!("Claude is already working on this meeting. Wait for it to finish, or stop it.", "Claude đang xử lý buổi họp này, hãy đợi hoặc bấm dừng."));
         }
         let cancel = Cancel::default();
         runs.insert(id.to_string(), Run { cancel: cancel.clone(), stopped: false });
@@ -122,9 +127,9 @@ impl App {
     pub fn edit(&self, app: &AppHandle, id: &str, change: impl FnOnce(&mut Meeting)) -> Result<Meeting> {
         let meeting = {
             let _guard = lock(&self.edits);
-            let mut m = self.store.get(id).context("Không đọc được buổi họp")?;
+            let mut m = self.store.get(id).context(tr!("Could not read this meeting", "Không đọc được buổi họp"))?;
             change(&mut m);
-            self.store.save(&m).context("Không lưu được buổi họp")?;
+            self.store.save(&m).context(tr!("Could not save this meeting", "Không lưu được buổi họp"))?;
             m
         };
         emit(app, "meeting:updated", &meeting);
@@ -134,10 +139,10 @@ impl App {
     pub fn rename(&self, app: &AppHandle, id: &str, title: &str) -> Result<Meeting> {
         let title = title.trim();
         if title.is_empty() {
-            return Err(anyhow!("Tên buổi họp không được để trống."));
+            return Err(anyhow!(tr!("A meeting needs a name.", "Tên buổi họp không được để trống.")));
         }
         let dir = self.store.dir(id)?;
-        std::fs::write(dir.join(RENAMED), b"").context("Không đổi được tên")?;
+        std::fs::write(dir.join(RENAMED), b"").context(tr!("Could not rename the meeting", "Không đổi được tên"))?;
         self.keep_rename(id, title);
         self.edit(app, id, |m| m.title = title.to_string())
     }
@@ -163,7 +168,7 @@ impl App {
     /// Catches meeting.json up with a recap.md that Claude wrote outside a recap run. `rewritten` also tells the UI
     /// to fetch it again.
     pub fn refresh(&self, app: &AppHandle, id: &str, rewritten: bool) -> Result<()> {
-        let mut m = self.store.get(id).context("Không đọc được buổi họp")?;
+        let mut m = self.store.get(id).context(tr!("Could not read this meeting", "Không đọc được buổi họp"))?;
         let dir = self.store.dir(id)?;
         let fixed = rewritten && m.status == MeetingStatus::RecapFailed && dir.join("recap.md").is_file();
         let title = m.title.clone();
@@ -211,17 +216,22 @@ pub fn trash(path: &Path) -> Result<()> {
         use trash::macos::{DeleteMethod, TrashContextExtMacos};
         context.set_delete_method(DeleteMethod::NsFileManager);
     }
-    context.delete(path).context("Không chuyển được vào Thùng rác")
+    context.delete(path).context(tr!("Could not move it to the trash", "Không chuyển được vào Thùng rác"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn app(root: &Path) -> App {
+        let models = ModelFolders { bundled: root.into(), downloaded: root.into() };
+        App::new(Store::open(root).unwrap(), root.into(), models)
+    }
+
     #[test]
     fn stopping_claude_waits_until_every_run_has_ended() {
         let root = std::env::temp_dir().join(format!("recap-quit-{}", std::process::id()));
-        let app = App::new(Store::open(&root).unwrap(), root.clone(), root.clone());
+        let app = app(&root);
         app.claim("a").unwrap();
         std::thread::scope(|s| {
             // Stands for a job that needs a moment to kill its CLI before it lets go.
@@ -238,7 +248,7 @@ mod tests {
     #[test]
     fn release_tells_whether_the_user_pressed_stop() {
         let root = std::env::temp_dir().join(format!("recap-stop-{}", std::process::id()));
-        let app = App::new(Store::open(&root).unwrap(), root.clone(), root.clone());
+        let app = app(&root);
         app.claim("a").unwrap();
         app.cancel("a");
         assert!(app.release("a"));
@@ -250,7 +260,7 @@ mod tests {
     #[test]
     fn a_title_typed_during_a_run_is_kept_for_afterwards() {
         let root = std::env::temp_dir().join(format!("recap-rename-{}", std::process::id()));
-        let app = App::new(Store::open(&root).unwrap(), root.clone(), root.clone());
+        let app = app(&root);
         app.keep_rename("a", "idle");
         assert!(lock(&app.renames).is_empty());
         app.claim("a").unwrap();

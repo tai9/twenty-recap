@@ -1,6 +1,7 @@
 use super::explain;
 use crate::Display;
 use anyhow::{Result, bail};
+use recap_lang::{tr, trf};
 use std::collections::HashMap;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::{LPARAM, RECT};
@@ -60,7 +61,7 @@ pub fn find(id: Option<u32>) -> Option<Monitor> {
 pub fn list() -> Result<Vec<Display>> {
     let monitors = monitors();
     if monitors.is_empty() {
-        bail!("Không tìm thấy màn hình nào.");
+        bail!(tr!("No screen was found.", "Không tìm thấy màn hình nào."));
     }
     let names = names().unwrap_or_default();
     Ok(monitors
@@ -68,7 +69,7 @@ pub fn list() -> Result<Vec<Display>> {
         .enumerate()
         .map(|(i, m)| Display {
             id: m.id,
-            name: names.get(&m.source).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("Màn hình {}", i + 1)),
+            name: names.get(&m.source).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| trf!("Screen {}", "Màn hình {}", i + 1)),
             width: m.width,
             height: m.height,
             is_main: m.main,
@@ -79,7 +80,7 @@ pub fn list() -> Result<Vec<Display>> {
 /// \\.\DISPLAY1 to the name on the box, such as "DELL S2721DS". Built-in screens usually have none.
 fn names() -> Result<HashMap<String, String>> {
     let (mut path_count, mut mode_count) = (0, 0);
-    let what = "Không đọc được tên màn hình";
+    let what = tr!("Could not read the screen names", "Không đọc được tên màn hình");
     unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count) }.ok().map_err(|e| explain(what, e))?;
     let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
     let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];

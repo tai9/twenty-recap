@@ -17,7 +17,7 @@ final class Movie {
     private var audioPosition = 0
     private(set) var lastVideoTime = -1.0
 
-    var failure: Error? { writer.status == .failed ? (writer.error ?? Failure("lỗi không rõ")) : nil }
+    var failure: Error? { writer.status == .failed ? (writer.error ?? Failure(tr("unknown error", "lỗi không rõ"))) : nil }
     var ready: Bool { video.isReadyForMoreMediaData && audio.isReadyForMoreMediaData && audioQueue.isEmpty }
 
     init(url: URL, width: Int, height: Int) throws {
@@ -54,7 +54,7 @@ final class Movie {
         audioFormat = AVAudioFormat(standardFormatWithSampleRate: mixRate, channels: 1)!.formatDescription
         writer.add(video)
         writer.add(audio)
-        guard writer.startWriting() else { throw writer.error ?? Failure("lỗi không rõ") }
+        guard writer.startWriting() else { throw writer.error ?? Failure(tr("unknown error", "lỗi không rõ")) }
         writer.startSession(atSourceTime: .zero)
     }
 
@@ -107,9 +107,9 @@ final class Movie {
             writer.endSession(atSourceTime: CMTime(seconds: end, preferredTimescale: 1000))
             let done = DispatchSemaphore(value: 0)
             writer.finishWriting { done.signal() }
-            guard done.wait(timeout: .now() + 60) == .success else { throw Failure("hết thời gian chờ") }
+            guard done.wait(timeout: .now() + 60) == .success else { throw Failure(tr("timed out", "hết thời gian chờ")) }
         }
-        if writer.status != .completed { throw writer.error ?? Failure("lỗi không rõ") }
+        if writer.status != .completed { throw writer.error ?? Failure(tr("unknown error", "lỗi không rõ")) }
     }
 
     /// Deletes the file: only for a recording that never started.

@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { Segment } from "../../api";
+import type { LanguageCode, Segment } from "../../api";
 import { Icon } from "../../components/Icon";
 import { Transcript } from "../../components/Transcript";
 import { Button, Message } from "../../components/ui";
 import { t } from "../../strings";
 
-export function LiveTranscript({ segments }: { segments: Segment[] }) {
+export function LiveTranscript({ segments, language }: { segments: Segment[]; language: LanguageCode }) {
   const box = useRef<HTMLDivElement>(null);
   const [following, setFollowing] = useState(true);
 
@@ -26,7 +26,7 @@ export function LiveTranscript({ segments }: { segments: Segment[] }) {
         }}
         className="scroll h-full px-6 pb-8 focus-visible:outline-offset-[-2px]"
       >
-        {segments.length === 0 ? <Message title={t.recording.waitingTitle} body={t.recording.waitingBody} /> : <Transcript segments={segments} />}
+        {segments.length === 0 ? <Message title={t.recording.waitingTitle} body={t.recording.waitingBody} /> : <Transcript segments={segments} language={language} />}
       </div>
       {!following && (
         <Button look="strong" className="absolute bottom-4 left-1/2 -translate-x-1/2" onClick={() => setFollowing(true)}>

@@ -5,6 +5,7 @@ import { Transcript } from "../../components/Transcript";
 import { Button, Confirm, ErrorNote, Message, Skeleton } from "../../components/ui";
 import { errorText } from "../../lib/errors";
 import { useCopy } from "../../lib/hooks";
+import { htmlLang } from "../../lib/languages";
 import { recapForClipboard } from "../../lib/recap";
 import { formatDay, formatDuration, formatTime } from "../../lib/time";
 import { t } from "../../strings";
@@ -120,7 +121,7 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
                 }}
               />
             ) : (
-              <h1 className="wide selectable text-[22px] leading-tight font-semibold break-words" onDoubleClick={() => setRenaming(true)}>{detail.title}</h1>
+              <h1 dir="auto" lang={htmlLang(detail.language)} className="wide selectable text-left text-[22px] leading-tight font-semibold break-words" onDoubleClick={() => setRenaming(true)}>{detail.title}</h1>
             )}
             <p className="mt-1 text-ink-2 tabular-nums first-letter:uppercase">{formatDay(detail.startedAt)}, {formatTime(detail.startedAt)}, {formatDuration(detail.durationSec)}</p>
           </div>
@@ -184,7 +185,7 @@ function folderAbove(path: string): string {
 }
 
 function TranscriptTab({ detail, focusAt, onJump }: { detail: MeetingDetail; focusAt: number | null; onJump: (s: number) => void }) {
-  if (detail.segments.length > 0) return <Transcript segments={detail.segments} focusAt={focusAt} onJump={onJump} />;
+  if (detail.segments.length > 0) return <Transcript segments={detail.segments} language={detail.language} focusAt={focusAt} onJump={onJump} />;
   return detail.status === "transcribing" ? <Message title={t.meeting.transcriptPending} /> : <Message title={t.meeting.noTranscriptTitle} body={t.meeting.noTranscriptBody} />;
 }
 
@@ -232,6 +233,7 @@ function Rename({ title, onDone }: { title: string; onDone: (title: string | nul
   return (
     <input
       autoFocus
+      dir="auto"
       aria-label={t.meeting.renameLabel}
       value={value}
       onFocus={(e) => e.target.select()}
@@ -241,7 +243,7 @@ function Rename({ title, onDone }: { title: string; onDone: (title: string | nul
         if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) finish(value);
         if (e.key === "Escape") finish(null);
       }}
-      className="wide -mx-2 w-full rounded-md bg-side px-2 text-[22px] leading-tight font-semibold"
+      className="wide -mx-2 w-full rounded-md bg-side px-2 text-left text-[22px] leading-tight font-semibold"
     />
   );
 }

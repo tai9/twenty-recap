@@ -18,7 +18,7 @@ export const UserTurn = memo(function UserTurn({ text, attachments }: Pick<ChatM
           ))}
         </ul>
       )}
-      <p className="selectable max-w-[88%] rounded-xl bg-ink px-3 py-2 break-words whitespace-pre-wrap text-on-ink"><span className="sr-only">{t.chat.you}: </span>{text}</p>
+      <p dir="auto" className="selectable max-w-[88%] rounded-xl bg-ink px-3 py-2 break-words whitespace-pre-wrap text-on-ink"><bdi className="sr-only">{t.chat.you}: </bdi>{text}</p>
     </div>
   );
 });

@@ -7,6 +7,7 @@ use crate::state::{self, emit, lock};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::DateTime;
 use recap_core::model::{Meeting, MeetingStatus};
+use recap_lang::{tr, trf};
 use serde::Serialize;
 use std::fs;
 use std::io::ErrorKind;
@@ -40,14 +41,13 @@ pub fn pick_folder(app: &AppHandle) -> Result<Option<PathBuf>> {
         dialog = dialog.set_directory(current);
     }
     let Some(picked) = dialog.blocking_pick_folder() else { return Ok(None) };
-    let folder = picked.into_path().context("Không đọc được đường dẫn đã chọn")?;
+    let folder = picked.into_path().context(tr!("Could not read the path you picked", "Không đọc được đường dẫn đã chọn"))?;
     let inside = |root: &Path| dunce::canonicalize(root).ok().zip(dunce::canonicalize(&folder).ok()).is_some_and(|(r, p)| p.starts_with(r));
     if inside(&state.data_dir) {
-        bail!("Đây là thư mục riêng của app. Hãy chọn thư mục khác.");
+        bail!(tr!("This folder belongs to the app. Pick another one.", "Đây là thư mục riêng của app. Hãy chọn thư mục khác."));
     }
-    let mut settings = state.store.settings();
-    settings.save_folder = Some(folder.to_str().context("Tên thư mục có ký tự không đọc được")?.to_string());
-    state.store.save_settings(&settings).context("Không lưu được cài đặt")?;
+    let name = folder.to_str().context(tr!("The folder name has characters the app cannot read", "Tên thư mục có ký tự không đọc được"))?.to_string();
+    state.store.update_settings(|s| s.save_folder = Some(name)).context(tr!("Could not save the settings", "Không lưu được cài đặt"))?;
     Ok(Some(folder))
 }
 
@@ -58,7 +58,7 @@ fn remembered(app: &AppHandle) -> Option<PathBuf> {
 /// Copies to the remembered folder; asks only when there is none yet or it is gone. False when the user cancelled.
 pub fn save(app: &AppHandle, id: &str) -> Result<bool> {
     if state::get(app).store.get(id)?.status == MeetingStatus::Recording {
-        bail!("Buổi này đang được ghi.");
+        bail!(tr!("This meeting is still being recorded.", "Buổi này đang được ghi."));
     }
     let folder = match remembered(app).filter(|f| f.is_dir()) {
         Some(folder) => folder,
@@ -74,7 +74,7 @@ pub fn save(app: &AppHandle, id: &str) -> Result<bool> {
 /// Right after a recording, without asking. A failure is shown in the meeting.
 pub fn save_recording(app: &AppHandle, id: &str) {
     let Some(folder) = remembered(app) else { return };
-    let result = if folder.is_dir() { save_to(app, id, &folder) } else { Err(anyhow!("Không thấy thư mục {}.", folder.display())) };
+    let result = if folder.is_dir() { save_to(app, id, &folder) } else { Err(anyhow!(trf!("The folder {} was not found.", "Không thấy thư mục {}.", folder.display()))) };
     if let Err(e) = result {
         report("save recording", &e);
         let state = state::get(app);
@@ -123,7 +123,7 @@ pub fn complete(app: &AppHandle, id: &str) {
     saved.pending = false;
     let result = state.store.dir(id).and_then(|dir| {
         if !saved.path.is_dir() {
-            bail!("Không còn thấy thư mục đã lưu.");
+            bail!(tr!("The saved folder is no longer there.", "Không còn thấy thư mục đã lưu."));
         }
         copy(&dir, &saved.path, true)
     });
@@ -159,7 +159,7 @@ fn new_folder(parent: &Path, name: &str) -> Result<PathBuf> {
     let mut n = 1;
     while let Err(e) = fs::create_dir(&path) {
         if e.kind() != ErrorKind::AlreadyExists {
-            return Err(e).context("Không tạo được thư mục ở nơi đã chọn");
+            return Err(e).context(tr!("Could not create a folder in the place you picked", "Không tạo được thư mục ở nơi đã chọn"));
         }
         n += 1;
         path = parent.join(format!("{name} ({n})"));
@@ -187,7 +187,7 @@ fn copy(meeting: &Path, to: &Path, with_recap: bool) -> Result<()> {
             continue;
         }
         let copied = to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::copy(&from, &to));
-        copied.with_context(|| format!("Không chép được {} vào thư mục đã chọn", file.display()))?;
+        copied.with_context(|| trf!("Could not copy {} to the folder you picked", "Không chép được {} vào thư mục đã chọn", file.display()))?;
     }
     Ok(())
 }
@@ -205,6 +205,7 @@ mod tests {
             status: MeetingStatus::Ready,
             error: None,
             has_video: true,
+            language: "vi".into(),
         }
     }
 

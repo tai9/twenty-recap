@@ -61,24 +61,37 @@ fn append(path: &Path, max: u64, line: &str) -> std::io::Result<()> {
 
 /// What the file says about an error: a fixed kind and its codes, none of its words.
 fn cause(message: &str) -> String {
-    // Words of the app's own messages; the first that is in the message names it.
-    const KINDS: [(&str, &str); 14] = [
-        ("không ghi được recap.md", "no recap written"),
-        ("chưa đăng nhập", "signed out"),
-        ("hết hạn mức", "usage limit"),
-        ("Không kết nối", "network"),
-        ("quá tải", "overloaded"),
-        ("Claude báo lỗi", "claude error"),
-        ("Không tìm thấy Claude Code", "cli missing"),
-        ("Không chạy được Claude Code", "cli did not start"),
-        ("Không bắt đầu ghi", "capture start"),
-        ("mô hình", "speech model"),
-        ("khôi phục", "restore"),
-        ("Không mở được", "open"),
-        ("Không ghi được", "write"),
-        ("Không đọc được", "read"),
+    // Words of the app's own messages in both languages; the first that is in the message names it.
+    const KINDS: [(&str, &str, &str); 20] = [
+        ("did not write recap.md", "không ghi được recap.md", "no recap written"),
+        ("not signed in", "chưa đăng nhập", "signed out"),
+        ("usage limit", "hết hạn mức", "usage limit"),
+        ("Could not connect", "Không kết nối", "network"),
+        ("overloaded", "quá tải", "overloaded"),
+        ("Claude reported an error", "Claude báo lỗi", "claude error"),
+        ("Claude Code was not found", "Không tìm thấy Claude Code", "cli missing"),
+        ("Could not run Claude Code", "Không chạy được Claude Code", "cli did not start"),
+        ("Could not start recording", "Không bắt đầu ghi", "capture start"),
+        ("Could not download the language", "Không tải được ngôn ngữ", "download"),
+        ("Could not save the language", "Không lưu được ngôn ngữ", "write"),
+        ("speech model", "mô hình", "speech model"),
+        ("Could not restore", "khôi phục", "restore"),
+        ("Could not open", "Không mở được", "open"),
+        ("Could not write", "Không ghi được", "write"),
+        // What the Windows encoder was doing when it failed.
+        ("Could not write the video", "ghi hình", "write"),
+        ("Could not write the audio", "ghi tiếng", "write"),
+        ("Could not record", "Không ghi được", "write"),
+        ("cannot be recorded", "Không ghi được", "write"),
+        ("Could not read", "Không đọc được", "read"),
     ];
-    let mut out = KINDS.iter().find(|(words, _)| message.contains(words)).map_or("other", |(_, kind)| kind).to_string();
+    // What follows these words is Claude's or the CLI's own text, and so are any numbers in it.
+    const QUOTING: [&str; 6] = ["no recap written", "signed out", "usage limit", "network", "overloaded", "claude error"];
+    let kind = KINDS.iter().find(|(en, vi, _)| message.contains(en) || message.contains(vi)).map_or("other", |(.., kind)| kind);
+    let mut out = kind.to_string();
+    if QUOTING.contains(&kind) {
+        return out;
+    }
     let number = |text: &str| text.chars().take_while(char::is_ascii_digit).collect::<String>();
     // HRESULTs.
     for (at, _) in message.match_indices("0x") {
@@ -87,7 +100,11 @@ fn cause(message: &str) -> String {
             out += &format!(" 0x{digits}");
         }
     }
-    for (before, label) in [("os error ", "os error"), ("(mã ", "code")] {
+    for (before, label) in [("os error ", "os error"), ("(code ", "code"), ("(mã ", "code"), ("(curl ", "curl")] {
+        // Only `os::open` writes a bare code.
+        if label == "code" && kind != "open" {
+            continue;
+        }
         for (at, _) in message.match_indices(before) {
             let code = number(&message[at + before.len()..]);
             if !code.is_empty() {
@@ -130,6 +147,46 @@ mod tests {
         assert_eq!(cause(r"Không ghi được C:\Users\Tai\x.json: Access is denied. (os error 5)"), "write (os error 5)");
         assert_eq!(cause("Không mở được (mã 31)."), "open (code 31)");
         assert_eq!(cause("lương của anh Khoa"), "other");
+    }
+
+    #[test]
+    fn an_error_in_english_is_logged_the_same_way() {
+        let quoted = "Claude finished but did not write recap.md. Sean said the salary is 10,000";
+        assert_eq!(cause(quoted), "no recap written");
+        assert_eq!(cause("Claude is not signed in. (secret)"), "signed out");
+        assert_eq!(cause("Claude reported an error. (secret of the meeting)"), "claude error");
+        assert_eq!(cause("Could not start recording: Encoder error (0x80004005)"), "capture start 0x80004005");
+        assert_eq!(cause("Could not start transcribing: Could not load the speech model in /x: bad"), "speech model");
+        assert_eq!(cause(r"Could not write C:\Users\Tai\x.json: Access is denied. (os error 5)"), "write (os error 5)");
+        assert_eq!(cause("Could not open it (code 31)."), "open (code 31)");
+        for message in ["Could not download the language. Check it. (curl 6)", "Không tải được ngôn ngữ. Hãy kiểm tra. (curl 6)"] {
+            assert_eq!(cause(message), "download (curl 6)");
+        }
+        assert_eq!(cause("Sean's salary"), "other");
+        for (en, vi) in [
+            ("Could not record the screen (Direct3D)", "Không ghi được màn hình (Direct3D)"),
+            ("The selected screen cannot be recorded.", "Không ghi được màn hình đã chọn."),
+            ("Could not write the video: x", "ghi hình: x"),
+            ("Could not write the audio: x", "ghi tiếng: x"),
+        ] {
+            assert_eq!((cause(en).as_str(), cause(vi).as_str()), ("write", "write"), "{en}");
+        }
+    }
+
+    #[test]
+    fn numbers_in_claudes_words_are_not_logged() {
+        for message in [
+            "Claude finished but did not write recap.md. The door (code 4711) and 0x12345678",
+            "Claude reported an error. (code 4711)",
+            "Claude báo lỗi. ((mã 4711) os error 4711)",
+            "Claude is not signed in. Open Claude Code and sign in again. (401 (code 4711))",
+            "Could not connect to Claude. (os error 4711)",
+            "The door (code 4711)",
+        ] {
+            let logged = cause(message);
+            assert!(!logged.contains(|c: char| c.is_ascii_digit()), "{logged}");
+        }
+        assert_eq!(cause("Could not run Claude Code (No such file (os error 2))."), "cli did not start (os error 2)");
     }
 
     #[test]

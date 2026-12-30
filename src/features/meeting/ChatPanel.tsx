@@ -3,7 +3,7 @@ import { api, type AppStatus, type ChatOptions, type MeetingDetail } from "../..
 import { Bars, Icon } from "../../components/Icon";
 import { ConnectClaude, useClaudeSetup } from "../../components/ConnectClaude";
 import { Button, ErrorNote } from "../../components/ui";
-import { connectView } from "../../lib/claude";
+import { connectView, needsDesktop } from "../../lib/claude";
 import { errorText } from "../../lib/errors";
 import { t } from "../../strings";
 import { RequestCard } from "./ChatRequests";
@@ -11,9 +11,6 @@ import { AssistantTurn, UserTurn } from "./ChatTurn";
 import { Composer } from "./Composer";
 import { useChatOptions } from "./useChatOptions";
 import type { MeetingState } from "./useMeetingDetail";
-
-/** Part of the backend's message when Claude Desktop cannot be opened. */
-const NO_DESKTOP = "Hãy cài Claude Desktop";
 
 export function ChatPanel({ detail, state, claude, onJump, onError, onResize }: {
   detail: MeetingDetail;
@@ -85,7 +82,7 @@ export function ChatPanel({ detail, state, claude, onJump, onError, onResize }: 
       {openError && (
         <div className="px-3 pt-1 pb-2">
           <ErrorNote message={openError} onClose={() => setOpenError(null)}>
-            {openError.includes(NO_DESKTOP) && (
+            {needsDesktop(openError) && (
               <Button look="strong" onClick={() => void api.openDesktopDownload().catch((e) => onError(errorText(e)))}>{t.chat.getDesktop}</Button>
             )}
           </ErrorNote>

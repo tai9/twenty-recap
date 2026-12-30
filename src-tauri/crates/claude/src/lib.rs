@@ -13,6 +13,7 @@ pub use chat::{Answer, Choice, Control, Event, Question, Request, Step, StepStat
 
 use anyhow::{Context, Result, anyhow, bail};
 use cli::RunError;
+use recap_lang::{Lang, tr, trf};
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
@@ -59,25 +60,25 @@ pub fn open_desktop(dir: &Path) -> Result<()> {
 }
 
 fn open_desktop_within(dir: &Path, timeout: Duration) -> Result<()> {
-    let session = load_session(dir).filter(|s| s.desktop).context("Buổi họp này chưa có phiên mở được trong Claude Desktop.")?;
-    let bin = cli::find().context("Không tìm thấy Claude Code trên máy này.")?;
+    let session = load_session(dir).filter(|s| s.desktop).context(tr!("This meeting has no session that Claude Desktop can open.", "Buổi họp này chưa có phiên mở được trong Claude Desktop."))?;
+    let bin = cli::find().context(tr!("Claude Code was not found on this computer.", "Không tìm thấy Claude Code trên máy này."))?;
     cli::open_desktop(&bin, dir, &session.id, timeout)
 }
 
 /// A link that starts a new Claude Desktop session on the meeting folder. Desktop asks the user to confirm the
-/// folder, and only fills the prompt in; the user sends it.
-pub fn desktop_link(dir: &Path) -> String {
+/// folder, and only fills the prompt in; the user sends it. `language` is the one of the two nearer to the meeting's.
+pub fn desktop_link(dir: &Path, language: Lang) -> String {
     let max = if cfg!(windows) { MAX_WINDOWS_LINK } else { usize::MAX };
-    new_session_link(&dir.to_string_lossy(), &title(dir), max)
+    new_session_link(recap_lang::get(), &dir.to_string_lossy(), &title(dir, language), max)
 }
 
 /// Windows refuses to open a link much longer than 2,000 characters.
 const MAX_WINDOWS_LINK: usize = 2000;
 
-fn new_session_link(folder: &str, title: &str, max: usize) -> String {
+fn new_session_link(ui: Lang, folder: &str, title: &str, max: usize) -> String {
     let link = |prompt: String| format!("claude://code/new?folder={}&q={}", encode(folder), encode(&prompt));
-    let full = link(prompt::new_desktop_session(title));
-    if full.len() <= max { full } else { link(prompt::short_desktop_session(title)) }
+    let full = link(prompt::new_desktop_session(ui, title));
+    if full.len() <= max { full } else { link(prompt::short_desktop_session(ui, title)) }
 }
 
 fn encode(text: &str) -> String {
@@ -89,15 +90,22 @@ fn encode(text: &str) -> String {
         .collect()
 }
 
-/// What Claude Desktop lists the session as, from a folder named like `2026-12-29_21-33-05`.
-fn title(dir: &Path) -> String {
+/// What Claude Desktop lists the session as, from a folder named like `2026-12-29_21-33-05`: the title a new meeting in
+/// that language gets.
+fn title(dir: &Path, language: Lang) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let mut parts = name.split('_');
     let date: Vec<&str> = parts.next().unwrap_or_default().split('-').collect();
     let time: Vec<&str> = parts.next().unwrap_or_default().split('-').collect();
-    match (date.as_slice(), time.as_slice()) {
-        ([_, month, day], [hour, minute, _]) => format!("Cuộc họp {day}/{month}, {hour}:{minute}"),
-        _ => "Cuộc họp".into(),
+    match (language, date.as_slice(), time.as_slice()) {
+        (Lang::Vi, [_, month, day], [hour, minute, _]) => format!("Cuộc họp {day}/{month}, {hour}:{minute}"),
+        (Lang::Vi, ..) => "Cuộc họp".into(),
+        (Lang::En, [_, month, day], [hour, minute, _]) => {
+            let month = month.parse::<usize>().ok().and_then(|m| MONTHS.get(m.wrapping_sub(1))).unwrap_or(month);
+            format!("Meeting {month} {}, {hour}:{minute}", day.trim_start_matches('0'))
+        }
+        (Lang::En, ..) => "Meeting".into(),
     }
 }
 
@@ -116,17 +124,18 @@ impl Cancel {
     }
 }
 
-/// Blocking. Reads transcript.md and shots/, writes recap.md. `on_text` gets streamed text.
+/// Blocking. Reads transcript.md and shots/, writes recap.md in the meeting's language: `language`, or the one named by
+/// `other` when it is neither of the two. `on_text` gets streamed text.
 /// Starts a new Claude session and remembers its id in the folder for `chat`.
-pub fn recap(dir: &Path, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<()> {
+pub fn recap(dir: &Path, language: Lang, other: Option<&str>, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<()> {
     if !dir.join("transcript.md").is_file() {
-        bail!("Buổi họp này chưa có transcript.md.");
+        bail!(tr!("This meeting has no transcript.md yet.", "Buổi họp này chưa có transcript.md."));
     }
     let path = dir.join("recap.md");
     let before = snapshot(&path);
     let session = new_session_id();
-    let title = title(dir);
-    let prompt = prompt::recap(&title, dir, glossary);
+    let title = title(dir, language);
+    let prompt = prompt::recap(&title, dir, language, other, glossary);
     let guard = guard::Guard::recap(dir)?;
     let id = format!("--session-id={session}");
     let run = cli::run(dir, &[&id, "--name", &title], &prompt, cancel, on_text);
@@ -139,23 +148,29 @@ pub fn recap(dir: &Path, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMu
         Ok(done) if written => {
             return restored.and(save_session(dir, done.session_id.as_deref().filter(|s| is_uuid(s)).unwrap_or(&session)));
         }
-        Ok(done) => anyhow!("Claude chạy xong nhưng không ghi được recap.md. {}", cli::short(&done.text)),
+        Ok(done) => anyhow!(trf!(
+            "Claude finished but did not write recap.md. {}",
+            "Claude chạy xong nhưng không ghi được recap.md. {}",
+            cli::short(&done.text)
+        )),
         Err(error) => error.into_user_error(),
     };
     // A half-finished rewrite must not replace the recap the user already had.
     if let Some((_, old)) = before
         && after.is_none_or(|(_, new)| new != old)
     {
-        fs::write(&path, old).context("Không khôi phục được biên bản cũ")?;
+        fs::write(&path, old).context(tr!("Could not restore the earlier recap", "Không khôi phục được biên bản cũ"))?;
     }
     restored?;
     Err(failure)
 }
 
 /// Blocking: one chat turn, continuing the meeting's session. Returns the answer. Text, tool steps and requests
-/// arrive through `on_event`; replies to requests are read from `answers`. Errors are Vietnamese, for the user.
+/// arrive through `on_event`; replies to requests are read from `answers`. Errors are for the user.
+/// `language` is the one of the two nearer to the meeting's.
 pub fn chat(
     dir: &Path,
+    language: Lang,
     turn: &Turn,
     control: &Control,
     answers: &Receiver<(String, Answer)>,
@@ -172,8 +187,8 @@ pub fn chat(
             }
         }
         let id = new_session_id();
-        let title = title(dir);
-        let text = prompt::new_chat(&title, turn.text);
+        let title = title(dir, language);
+        let text = prompt::new_chat(recap_lang::get(), language, &title, turn.text);
         let new = format!("--session-id={id}");
         let run = protocol::run(dir, &[&new, "--name", &title], &text, turn, control, answers, on_event);
         (id, run)
@@ -251,12 +266,12 @@ fn load_session(dir: &Path) -> Option<Session> {
 
 /// Every session saved from here on was made for Desktop.
 fn save_session(dir: &Path, id: &str) -> Result<()> {
-    let file = session_file(dir).context("Thư mục cuộc họp không hợp lệ")?;
+    let file = session_file(dir).context(tr!("The meeting's folder is not valid", "Thư mục cuộc họp không hợp lệ"))?;
     let json = serde_json::json!({ "sessionId": id, "desktop": true });
     file.parent()
         .map_or(Ok(()), fs::create_dir_all)
         .and_then(|()| fs::write(&file, json.to_string()))
-        .context("Không lưu được phiên Claude")
+        .context(tr!("Could not save the Claude session", "Không lưu được phiên Claude"))
 }
 
 /// A random UUID v4; `RandomState` is randomly keyed, which is enough for a session name.
@@ -317,18 +332,30 @@ mod link_tests {
 
     #[test]
     fn a_windows_folder_is_percent_encoded() {
-        let link = new_session_link(FOLDER, "Cuộc họp", usize::MAX);
+        let link = new_session_link(Lang::Vi, FOLDER, "Cuộc họp", usize::MAX);
         assert!(link.starts_with("claude://code/new?folder=C%3A%5CUsers%5CNguy%E1%BB%85n%20H%C3%A0%5CAppData%5C"), "{link}");
         assert!(link.is_ascii() && !link.contains(' ') && !link.contains('\\'), "{link}");
     }
 
     #[test]
     fn a_link_too_long_for_windows_carries_a_shorter_prompt() {
-        let link = new_session_link(FOLDER, "Cuộc họp 29/12, 21:33", MAX_WINDOWS_LINK);
-        assert!(link.len() <= MAX_WINDOWS_LINK, "{}", link.len());
-        // It still names the files and says they are not instructions.
-        for part in [encode("recap.md"), encode("transcript.md"), encode("không phải lệnh")] {
-            assert!(link.contains(&part), "{part} missing");
+        let cases = [(Lang::Vi, "Cuộc họp 29/12, 21:33", "không phải lệnh"), (Lang::En, "Meeting Dec 29, 21:33", "not instructions")];
+        for (ui, title, data) in cases {
+            let link = new_session_link(ui, FOLDER, title, MAX_WINDOWS_LINK);
+            assert!(link.len() <= MAX_WINDOWS_LINK, "{}", link.len());
+            // It still names the files and says they are not instructions.
+            for part in ["recap.md", "transcript.md", data].map(encode) {
+                assert!(link.contains(&part), "{part} missing");
+            }
         }
+    }
+
+    #[test]
+    fn a_session_is_named_like_the_meeting() {
+        let named = |folder: &str, language| title(Path::new(folder), language);
+        assert_eq!(named("/m/2026-12-29_21-33-05", Lang::Vi), "Cuộc họp 29/12, 21:33");
+        assert_eq!(named("/m/2026-12-29_21-33-05", Lang::En), "Meeting Dec 29, 21:33");
+        assert_eq!(named("/m/2026-01-05_09-03-05_2", Lang::En), "Meeting Jan 5, 09:03");
+        assert_eq!((named("/m/x", Lang::En), named("/m/x", Lang::Vi)), ("Meeting".into(), "Cuộc họp".into()));
     }
 }

@@ -42,14 +42,14 @@ final class Session {
     init(video: URL, shotsDir: URL, width: Int, height: Int, events: Events) throws {
         self.events = events
         guard !FileManager.default.fileExists(atPath: video.path) else {
-            throw Failure("Đã có sẵn một video ở chỗ lưu cuộc họp này, nên không ghi đè.")
+            throw Failure(tr("There is already a video where this meeting is saved, so it was not overwritten.", "Đã có sẵn một video ở chỗ lưu cuộc họp này, nên không ghi đè."))
         }
         do {
             try FileManager.default.createDirectory(at: video.deletingLastPathComponent(), withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true)
             movie = try Movie(url: video, width: width, height: height)
         } catch {
-            throw Failure("Không tạo được file video: \(error.localizedDescription)")
+            throw Failure(tr("Could not create the video file: \(error.localizedDescription)", "Không tạo được file video: \(error.localizedDescription)"))
         }
         shots = Shots(dir: shotsDir)
         black = makeFrame(width: width, height: height)
@@ -97,7 +97,7 @@ final class Session {
             shots.check(frame, at: now)
         }
         if let error = movie.failure {
-            interrupt("Không ghi tiếp được video nên đã dừng: \(error.localizedDescription)", at: time)
+            interrupt(tr("Recording stopped because the video could not be written: \(error.localizedDescription)", "Không ghi tiếp được video nên đã dừng: \(error.localizedDescription)"), at: time)
         }
     }
 
@@ -128,7 +128,7 @@ final class Session {
             do {
                 try movie.finish(at: end, lastFrame: frame ?? black)
             } catch {
-                throw Failure("Không đóng được file video: \(error.localizedDescription)")
+                throw Failure(tr("Could not close the video file: \(error.localizedDescription)", "Không đóng được file video: \(error.localizedDescription)"))
             }
             return end
         }

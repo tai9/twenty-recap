@@ -1,7 +1,7 @@
-import { isMac } from "./lib/platform";
+import { isMac } from "../lib/platform";
+import type { Strings } from "./en";
 
-/** Every word the user sees. Swap this object to translate the app. */
-export const t = {
+export const vi: Strings = {
   appName: "Twenty Recap",
   locale: "vi-VN",
 
@@ -21,6 +21,7 @@ export const t = {
     underMinute: "Dưới 1 phút",
     minutes: (m: number) => `${m} phút`,
     hours: (h: number, m: number) => (m === 0 ? `${h} giờ` : `${h} giờ ${m} phút`),
+    dayFormat: { weekday: "long", day: "numeric", month: "numeric" },
   },
 
   speaker: { me: "Tôi", others: "Người khác" },
@@ -51,6 +52,32 @@ export const t = {
       { title: "Bấm dừng khi họp xong", body: "Transcript được làm ngay trên máy." },
       { title: "Đọc biên bản", body: "Claude viết sẵn. Bạn hỏi thêm hoặc bảo sửa cho đúng ý." },
     ],
+  },
+
+  meetingLanguage: {
+    title: "Cuộc họp này nói tiếng gì?",
+    why: "Transcript và biên bản sẽ theo ngôn ngữ này.",
+    last: "Lần trước",
+    dontAsk: "Không hỏi lại",
+    dontAskHint: "Đổi được trong Cài đặt.",
+    label: "Ngôn ngữ cuộc họp",
+    ask: "Hỏi mỗi lần",
+    current: "Đang chọn",
+    other: "Khác…",
+    others: "Ngôn ngữ khác",
+    search: "Tìm ngôn ngữ",
+    noMatch: "Không có ngôn ngữ nào tên như vậy.",
+    download: (mb) => `Tải ${mb} MB`,
+    downloading: (language) => `Đang tải ${language.replace(/^Tiếng/, "tiếng")}`,
+    recordsAfter: "Chưa bắt đầu ghi. Tải xong app sẽ tự ghi.",
+    notRecording: "Chưa bắt đầu ghi.",
+    once: "Chỉ cần tải một lần.",
+    progress: (received, total) => `${received} / ${total} MB`,
+    progressLabel: "Tải về",
+    downloadFailed: (language) => `Chưa tải được ${language.replace(/^Tiếng/, "tiếng")}`,
+    missing: "Chưa có trên máy này.",
+    downloadNow: "Tải về",
+    lastAsks: "Dùng lần trước. Bấm ghi sẽ hỏi lại.",
   },
 
   permission: {
@@ -199,6 +226,7 @@ export const t = {
     attach: "Đính kèm file",
     removeAttachment: (name: string) => `Bỏ ${name}`,
     savingImage: "Đang lưu ảnh",
+    pastedImage: "anh-dan",
     model: "Model",
     models: {
       default: { label: "Mặc định", hint: "Theo Claude Code trên máy" },
@@ -250,6 +278,13 @@ export const t = {
     back: "Quay lại",
     loading: "Đang tải cài đặt",
     loadError: "Không tải được cài đặt",
+    resetBody: "Nếu vẫn lỗi, hãy bắt đầu lại với cài đặt mặc định. Cuộc họp vẫn còn, video được giữ cho đến khi bạn chọn khác.",
+    reset: "Dùng cài đặt mặc định",
+    language: "Ngôn ngữ của app",
+    languageBody: "Dùng cho nút, menu và thông báo trong app.",
+    languageSystem: "Theo máy",
+    meetingLanguage: "Ngôn ngữ cuộc họp",
+    meetingLanguageBody: "Tiếng mọi người nói trong cuộc họp. Transcript và biên bản theo ngôn ngữ này.",
     glossary: "Từ riêng",
     glossaryBody: "Tên người, dự án, thuật ngữ hay bị nghe nhầm. Mỗi dòng một từ, hoặc cách nhau bằng dấu phẩy.",
     retention: "Giữ video",
@@ -266,4 +301,4 @@ export const t = {
     saved: "Đã lưu",
     saveError: "Chưa lưu được",
   },
-} as const;
+};

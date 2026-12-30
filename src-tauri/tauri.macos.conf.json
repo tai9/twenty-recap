@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "resources/models/*": "resources/models/",
+      "resources/licenses/*": "resources/licenses/",
+      "macos/vi.lproj/InfoPlist.strings": "vi.lproj/InfoPlist.strings"
+    }
+  }
+}

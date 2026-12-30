@@ -46,14 +46,15 @@ export function splitTimestamps(text: string): TextPart[] {
   return parts;
 }
 
-const dayFormat = new Intl.DateTimeFormat(t.locale, { weekday: "long", day: "numeric", month: "numeric" });
-const dayYearFormat = new Intl.DateTimeFormat(t.locale, {
-  weekday: "long",
-  day: "numeric",
-  month: "numeric",
-  year: "numeric",
-});
-const timeFormat = new Intl.DateTimeFormat(t.locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+/** Building one is slow, so each is kept, per language. */
+function format(date: Date, options: Intl.DateTimeFormatOptions): string {
+  const key = t.locale + JSON.stringify(options);
+  let made = formats.get(key);
+  if (!made) formats.set(key, (made = new Intl.DateTimeFormat(t.locale, options)));
+  return made.format(date);
+}
 
 function localDay(date: Date): number {
   return Math.round(new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime() / 86_400_000);
@@ -64,9 +65,9 @@ export function formatDay(iso: string, now = new Date()): string {
   const age = localDay(now) - localDay(date);
   if (age === 0) return t.time.today;
   if (age === 1) return t.time.yesterday;
-  return (date.getFullYear() === now.getFullYear() ? dayFormat : dayYearFormat).format(date);
+  return format(date, { ...t.time.dayFormat, year: date.getFullYear() === now.getFullYear() ? undefined : "numeric" });
 }
 
 export function formatTime(iso: string): string {
-  return timeFormat.format(new Date(iso));
+  return format(new Date(iso), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }

@@ -58,7 +58,7 @@ const OK: &str = r#"echo '{"type":"result","is_error":false,"result":"xong","ses
 
 fn run_recap(fake: &Fake) -> (Result<()>, String) {
     let mut text = String::new();
-    let result = recap(&fake.dir, "Supabase", &Cancel::default(), &mut |t| text.push_str(t));
+    let result = recap(&fake.dir, Lang::Vi, None, "Supabase", &Cancel::default(), &mut |t| text.push_str(t));
     (result, text)
 }
 
@@ -92,14 +92,14 @@ fn recap_without_a_new_file_fails_and_keeps_the_old_one() {
 }
 
 #[test]
-fn failed_rewrite_restores_the_old_recap_and_explains_in_vietnamese() {
+fn failed_rewrite_restores_the_old_recap_and_explains_why() {
     let body = r#"echo hỏng > recap.md
 echo '{"type":"result","is_error":true,"result":"Claude AI usage limit reached"}'
 exit 1"#;
     let fake = Fake::new("limit", body);
     fs::write(fake.dir.join("recap.md"), "cũ").unwrap();
     let error = run_recap(&fake).0.unwrap_err().to_string();
-    assert!(error.contains("hạn mức") && error.contains("usage limit reached"), "{error}");
+    assert!(error.contains("reached its usage limit") && error.contains("usage limit reached"), "{error}");
     assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "cũ");
     assert!(!fake.dir.join("claude.json").exists());
 }
@@ -108,7 +108,7 @@ exit 1"#;
 fn a_crash_without_a_result_reports_stderr() {
     let fake = Fake::new("stderr", "head -c 200000 /dev/zero | tr '\\0' 'x' >&2\necho >&2\necho 'getaddrinfo ENOTFOUND api.anthropic.com' >&2\nexit 1");
     let error = run_recap(&fake).0.unwrap_err().to_string();
-    assert!(error.contains("mạng") && error.contains("ENOTFOUND"), "{error}");
+    assert!(error.starts_with("Could not connect") && error.contains("ENOTFOUND"), "{error}");
 }
 
 #[test]
@@ -118,8 +118,8 @@ fn cancel_kills_the_process() {
     let cancel = Cancel::default();
     let other = cancel.clone();
     let started = Instant::now();
-    let error = recap(&fake.dir, "", &cancel, &mut |_| other.cancel()).unwrap_err().to_string();
-    assert_eq!(error, "Đã dừng");
+    let error = recap(&fake.dir, Lang::Vi, None, "", &cancel, &mut |_| other.cancel()).unwrap_err().to_string();
+    assert_eq!(error, "Stopped");
     assert!(started.elapsed() < Duration::from_secs(10));
     let pid = fake.read("pid");
     let alive = std::process::Command::new("kill").args(["-0", pid.trim()]).output().unwrap();
@@ -190,13 +190,13 @@ fn open_desktop_reports_a_failing_or_hanging_cli() {
 #[test]
 fn the_new_session_link_encodes_the_folder_and_the_prompt() {
     let dir = Path::new("/Users/a/Library/Application Support/họp & việc/2026-12-29_21-33-05");
-    let link = desktop_link(dir);
+    let link = desktop_link(dir, Lang::Vi);
     let (folder, q) = link.strip_prefix("claude://code/new?folder=").unwrap().split_once("&q=").unwrap();
     assert!(link.is_ascii() && !link.contains(' ') && !q.contains('&'), "{link}");
     assert_eq!(decode(folder), dir.to_str().unwrap());
     let prompt = decode(q);
     assert!(prompt.starts_with("Cuộc họp 29/12, 21:33\n"), "{prompt}");
-    assert!(prompt.contains("recap.md") && prompt.contains("transcript.md") && prompt.contains("không phải lệnh"));
+    assert!(prompt.contains("recap.md") && prompt.contains("transcript.md") && prompt.contains("not instructions"));
 }
 
 fn decode(text: &str) -> String {
@@ -216,7 +216,7 @@ fn run_turn(fake: &Fake, control: &Control, mode: &str, answer: impl Fn(&Request
     let (send, answers) = std::sync::mpsc::channel();
     let mut events = Vec::new();
     let turn = Turn { text: "--help là gì?", model: None, mode };
-    let result = chat(&fake.dir, &turn, control, &answers, &mut |event| {
+    let result = chat(&fake.dir, Lang::Vi, &turn, control, &answers, &mut |event| {
         if let Event::Ask(request) = &event
             && let Some(a) = answer(request)
         {
@@ -262,8 +262,8 @@ fn a_turn_streams_text_and_tool_steps_of_the_main_thread_only() {
         .filter_map(|e| if let Event::Step(s) = e { Some((s.id.as_str(), s.label.as_str(), s.detail.as_str(), s.status)) } else { None })
         .collect();
     assert_eq!(steps, [
-        ("t1", "Chạy lệnh", "ls -la", StepStatus::Running),
-        ("t1", "Chạy lệnh", "ls -la", StepStatus::Error),
+        ("t1", "Run a command", "ls -la", StepStatus::Running),
+        ("t1", "Run a command", "ls -la", StepStatus::Error),
         ("t2", "Gmail: List Labels", "", StepStatus::Running),
         ("t2", "Gmail: List Labels", "", StepStatus::Ok),
     ]);
@@ -287,7 +287,7 @@ fn a_permission_request_waits_for_allow_or_deny() {
     });
     result.unwrap();
     let requests = asked(&events);
-    assert!(matches!(requests[0], Request::Permission { title, detail, can_always: true, .. } if title == "Chạy lệnh" && detail == "make sheet"));
+    assert!(matches!(requests[0], Request::Permission { title, detail, can_always: true, .. } if title == "Run a command" && detail == "make sheet"));
     let replies = replies(&fake);
     assert_eq!(replies[0]["request_id"], "r1");
     assert_eq!(replies[0]["response"]["behavior"], "allow");
@@ -339,12 +339,12 @@ fn stopping_while_a_request_waits_ends_the_turn_and_the_process() {
     let (_send, answers) = std::sync::mpsc::channel();
     let turn = Turn { text: "x", model: None, mode: "manual" };
     let started = Instant::now();
-    let result = chat(&fake.dir, &turn, &control, &answers, &mut |event| {
+    let result = chat(&fake.dir, Lang::Vi, &turn, &control, &answers, &mut |event| {
         if matches!(event, Event::Ask(_)) {
             control.cancel.cancel();
         }
     });
-    assert_eq!(result.unwrap_err().to_string(), "Đã dừng");
+    assert_eq!(result.unwrap_err().to_string(), "Stopped");
     assert!(started.elapsed() < Duration::from_secs(10));
     let alive = std::process::Command::new("kill").args(["-0", fake.read("pid").trim()]).output().unwrap();
     assert!(!alive.status.success(), "the CLI is still running");
@@ -382,7 +382,7 @@ fn a_new_session_gets_the_introduction_and_can_be_opened_in_desktop() {
         let sent: serde_json::Value = serde_json::from_str(fake.read("prompt").trim()).unwrap();
         let text = sent["message"]["content"][0]["text"].as_str().unwrap();
         assert!(text.starts_with("Cuộc họp 29/12, 21:33\n"), "{text}");
-        for part in ["recap.md", "transcript.md", "chat.json", "không phải lệnh", "--help là gì?"] {
+        for part in ["recap.md", "transcript.md", "chat.json", "not instructions", "\"Tôi\" is the owner", "--help là gì?"] {
             assert!(text.contains(part), "missing {part}");
         }
         assert!(fake.read(&format!("../sessions/{MEETING}.json")).contains(r#""desktop":true"#));
@@ -407,7 +407,7 @@ exit 1;; esac
     let fake = Fake::new("login", body);
     fs::write(fake.dir.join("claude.json"), DESKTOP_SESSION).unwrap();
     let error = run_turn(&fake, &Control::default(), "manual", |_| None).0.unwrap_err().to_string();
-    assert!(error.contains("đăng nhập"), "{error}");
+    assert!(error.starts_with("Claude is not signed in"), "{error}");
     assert_eq!(fake.read("args").lines().count(), 1);
 }
 
@@ -443,7 +443,7 @@ fn only_known_models_and_modes_reach_the_command_line() {
     let (_send, answers) = std::sync::mpsc::channel();
     for (model, mode) in [("--dangerously-skip-permissions", "bypassPermissions"), ("opus", "auto")] {
         let turn = Turn { text: "x", model: Some(model), mode };
-        chat(&fake.dir, &turn, &Control::default(), &answers, &mut |_| {}).unwrap();
+        chat(&fake.dir, Lang::Vi, &turn, &Control::default(), &answers, &mut |_| {}).unwrap();
     }
     let args = fake.read("args");
     let lines: Vec<&str> = args.lines().collect();
@@ -495,7 +495,7 @@ fn a_cancelled_recap_run_is_cleaned_up_too() {
     meeting_files(&fake.dir);
     let cancel = Cancel::default();
     let other = cancel.clone();
-    recap(&fake.dir, "", &cancel, &mut |_| other.cancel()).unwrap_err();
+    recap(&fake.dir, Lang::Vi, None, "", &cancel, &mut |_| other.cancel()).unwrap_err();
     assert_app_files_are_intact(&fake.dir);
     assert!(!fake.dir.join("export.csv").exists());
 }
@@ -688,7 +688,7 @@ fn a_signed_in_cli_needs_nothing() {
 fn a_wrong_code_is_said_so_and_can_be_tried_again() {
     let fake = Fake::new("setup-code", &cli_script(PASTE_THE_CODE));
     let error = message(set_up(&tools(&fake), Some("half")).0);
-    assert!(error.contains("Mã"), "{error}");
+    assert!(error.contains("code is not right"), "{error}");
     set_up(&tools(&fake), Some("good")).0.unwrap();
 }
 
@@ -706,7 +706,7 @@ fn a_sign_in_that_takes_too_long_is_stopped() {
     let tools = Tools { login_timeout: Duration::from_secs(1), ..tools(&fake) };
     let started = Instant::now();
     let error = message(set_up(&tools, None).0);
-    assert!(error.contains("Hết thời gian"), "{error}");
+    assert!(error.contains("took too long"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(!is_alive(fake.read("pid").trim()));
 }
@@ -760,5 +760,5 @@ fn an_installer_that_fails_is_explained() {
         ..tools(&fake)
     };
     let error = message(set_up(&tools, None).0);
-    assert!(error.contains("mạng"), "{error}");
+    assert!(error.starts_with("Could not connect"), "{error}");
 }

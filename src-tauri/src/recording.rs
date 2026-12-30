@@ -6,7 +6,9 @@ use crate::state::{self, App, Slot, emit, lock};
 use anyhow::{Context, Result, anyhow, bail};
 use recap_capture::{Event, Options, Recorder, Track};
 use recap_core::asr::Transcriber;
+use recap_core::languages::{self, Language};
 use recap_core::model::{Meeting, MeetingStatus, Speaker};
+use recap_lang::tr;
 use serde_json::json;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -92,23 +94,28 @@ fn drop_unstarted(meeting_dir: &Path, data_dir: &Path) {
     let _ = std::fs::remove_dir_all(meeting_dir);
 }
 
-pub fn start(app: &AppHandle, display_id: Option<u32>) -> Result<Meeting> {
+pub fn start(app: &AppHandle, display_id: Option<u32>, language: &str) -> Result<Meeting> {
     let state = state::get(app);
+    let language = languages::find(language)?;
+    state.models.require(language)?;
     {
         let mut slot = lock(&state.recording);
         if !matches!(*slot, Slot::Idle) {
-            bail!("Đang có một buổi ghi khác.");
+            bail!(tr!("Another recording is already running.", "Đang có một buổi ghi khác."));
         }
         *slot = Slot::Starting;
     }
-    let meeting = match state.store.create().context("Không tạo được buổi họp") {
+    let meeting = match state.store.create(language).context(tr!("Could not create the meeting", "Không tạo được buổi họp")) {
         Ok(m) => m,
         Err(e) => {
             set_slot(&state, Slot::Idle);
             return Err(e);
         }
     };
-    match capture(app, &meeting.id, display_id) {
+    if let Err(e) = state.store.update_settings(|s| s.meeting_language = Some(language.code.into())) {
+        report("remember the meeting language", e);
+    }
+    match capture(app, &meeting, language, display_id) {
         Ok(active) => {
             spawn_ticker(app.clone(), meeting.id.clone(), active.live.clone(), active.started);
             set_slot(&state, Slot::Active(Box::new(active)));
@@ -126,17 +133,18 @@ pub fn start(app: &AppHandle, display_id: Option<u32>) -> Result<Meeting> {
     }
 }
 
-fn capture(app: &AppHandle, id: &str, display_id: Option<u32>) -> Result<Active> {
+fn capture(app: &AppHandle, meeting: &Meeting, language: &Language, display_id: Option<u32>) -> Result<Active> {
     let state = state::get(app);
+    let id = meeting.id.as_str();
     let dir = state.store.dir(id)?;
     let shots_dir = dir.join("shots");
-    std::fs::create_dir_all(&shots_dir).context("Không tạo được thư mục ảnh chụp")?;
+    std::fs::create_dir_all(&shots_dir).context(tr!("Could not create the screenshots folder", "Không tạo được thư mục ảnh chụp"))?;
 
     let live = Arc::new(Live::default());
     let transcriber = {
         let (app, id, live) = (app.clone(), id.to_string(), live.clone());
         let store = state.store.clone();
-        Transcriber::start(&state.models_dir, &state.store.settings().glossary, move |segment| {
+        Transcriber::start(&state.models, language, &state.store.settings().glossary, move |segment| {
             if live.discarded.load(Ordering::SeqCst) {
                 return;
             }
@@ -145,7 +153,7 @@ fn capture(app: &AppHandle, id: &str, display_id: Option<u32>) -> Result<Active>
             }
             emit(&app, "transcript:segment", json!({ "meetingId": id, "segment": segment }));
         })
-        .context("Không khởi động được bộ chép lời")?
+        .context(tr!("Could not start transcribing", "Không khởi động được bộ chép lời"))?
     };
     *lock(&live.transcriber) = Some(transcriber);
 
@@ -176,7 +184,7 @@ fn capture(app: &AppHandle, id: &str, display_id: Option<u32>) -> Result<Active>
                 });
             }
         })
-        .context("Không bắt đầu ghi được")?
+        .context(tr!("Could not start recording", "Không bắt đầu ghi được"))?
     };
 
     Ok(Active { id: id.to_string(), recorder, live, started: Instant::now(), awake: KeepAwake::new() })
@@ -222,7 +230,7 @@ pub fn stop(app: &AppHandle, only: Option<&str>) -> Result<Meeting> {
 /// `recap` is false when the app is quitting: only the transcript is finished then.
 pub fn close(app: &AppHandle, only: Option<&str>, recap: bool) -> Result<Meeting> {
     let state = state::get(app);
-    let active = take(&state, only).ok_or_else(|| anyhow!("Không có buổi ghi nào đang chạy."))?;
+    let active = take(&state, only).ok_or_else(|| anyhow!(tr!("Nothing is being recorded.", "Không có buổi ghi nào đang chạy.")))?;
     let Active { id, recorder, live, started, awake } = active;
     let elapsed = started.elapsed().as_secs_f64();
     let stopped = recorder.stop();
@@ -253,7 +261,7 @@ pub fn close(app: &AppHandle, only: Option<&str>, recap: bool) -> Result<Meeting
 /// Stops and moves the recording to the Trash.
 pub fn discard(app: &AppHandle) -> Result<()> {
     let state = state::get(app);
-    let active = take(&state, None).ok_or_else(|| anyhow!("Không có buổi ghi nào đang chạy."))?;
+    let active = take(&state, None).ok_or_else(|| anyhow!(tr!("Nothing is being recorded.", "Không có buổi ghi nào đang chạy.")))?;
     let Active { id, recorder, live, awake, .. } = active;
     live.discarded.store(true, Ordering::SeqCst);
     if let Err(e) = recorder.stop() {

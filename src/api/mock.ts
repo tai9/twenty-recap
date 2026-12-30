@@ -1,98 +1,23 @@
 /**
  * Fake backend for `pnpm dev` in a plain browser. Pick a case with ?scenario=
- * In the chat: "excel" asks to run a command and makes a file, "email" asks a question, "sửa" edits the recap.
- * empty | no-permission | no-mic | no-claude | logged-out | setup-error | failed | low-disk | load-error | saves | save-error
- * Connecting Claude succeeds by itself after a few seconds; the code "sai" is refused.
+ * In the chat: "excel" asks to run a command and makes a file, "email" asks a question, "edit" edits the recap.
+ * empty | no-permission | no-mic | no-claude | logged-out | setup-error | failed | low-disk | load-error | saves | save-error | no-ask
+ * no-ask: Record starts without asking for the language.
+ * last-spanish: the last meeting was in Spanish. | fixed-missing: always German, which is not on this computer.
+ * download-error: the first download of a language fails halfway. | scripts: meetings in Arabic, Urdu, Japanese, Chinese and Thai.
+ * ?lang=vi shows the Vietnamese interface; what the backend says stays in English.
+ * Connecting Claude succeeds by itself after a few seconds; the code "wrong" is refused.
  */
 import type {
-  Api, AppStatus, ChatAnswer, ChatFile, ChatMessage, ChatOptions, ChatRequest, ChatStep, Events, Meeting, MeetingDetail, Segment,
+  Api, AppStatus, ChatAnswer, ChatFile, ChatMessage, ChatOptions, ChatRequest, ChatStep, Events, Language, Meeting, MeetingDetail, Segment,
   Settings, Shot, ClaudeSetup,
 } from "./types";
+import { EN, VI, EXPORT_COMMAND, SCRIPTS, type Line } from "./mock-content";
+import { install, isInstalled, spokenLanguages } from "./mock-languages";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-const RECAP = `# Sprint planning 2.4: checkout mới
-
-## Tóm tắt
-
-Nhóm chốt phạm vi bản **2.4**: ra mắt checkout một trang, giữ nguyên COD và ví MoMo, dời Apple Pay sang 2.5. Lý do chính là tỉ lệ rớt ở bước địa chỉ đang 38%, cao gấp đôi bước thanh toán [4:05]. Ngày phát hành dự kiến là **thứ Năm 15/1**, rollout 20% trong hai ngày đầu [33:20].
-
-## Quyết định
-
-- Checkout gộp ba bước thành một trang, địa chỉ tự điền từ đơn gần nhất [9:30].
-- Apple Pay không nằm trong 2.4. Hợp đồng với cổng thanh toán chưa ký xong [15:10].
-- Bật feature flag \`checkout_v2\` theo phần trăm user, không theo khu vực [33:20].
-- Nếu crash rate vượt 0,5% trong 24 giờ đầu thì tắt flag, không cần họp lại [36:45].
-
-## Nội dung thảo luận
-
-### Vì sao người dùng bỏ giỏ hàng
-
-Linh trình bày số liệu tháng 12 từ PostHog. Bước nhập địa chỉ mất trung bình 74 giây, phần lớn do phải chọn tỉnh, quận, phường từ ba dropdown riêng [4:05]. Người dùng quay lại vẫn phải nhập lại từ đầu vì app chỉ nhớ địa chỉ khi họ bấm "Lưu".
-
-![Phễu checkout tháng 12](shots/00-04-10.jpg)
-
-Huy lưu ý số liệu Android có thể bị đếm trùng vì event \`checkout_started\` bắn hai lần khi xoay màn hình [6:50]. Linh sẽ lọc lại, nhưng cả nhóm đồng ý kết luận không đổi.
-
-### Thiết kế một trang
-
-Thảo demo prototype: địa chỉ ở trên, cách thanh toán ở giữa, nút đặt hàng luôn nằm ở đáy [9:30]. Có hai góp ý:
-
-1. Phí ship phải hiện trước khi chọn cách thanh toán, vì đây là lý do gọi CSKH nhiều nhất [12:40].
-2. Mã giảm giá nên thu gọn, tránh khiến người không có mã đi tìm rồi bỏ dở [13:55].
-
-### Rủi ro kỹ thuật
-
-API tính phí ship trả về chậm, p95 khoảng 2,1 giây. Huy đề xuất cache theo cặp kho và quận trong 10 phút [21:30]. Phương án này chưa xử lý trường hợp đổi bảng giá giữa ngày.
-
-![Kế hoạch phát hành](shots/00-33-25.jpg)
-
-## Việc cần làm
-
-| Việc | Người làm | Hạn |
-| --- | --- | --- |
-| Lọc lại event trùng trên Android, gửi số mới | Linh | Thứ Tư 31/12 |
-| Sửa prototype: phí ship lên trên, thu gọn mã giảm giá | Thảo | Thứ Sáu 2/1 |
-| Cache phí ship, đo lại p95 | Huy | Thứ Ba 6/1 |
-| Viết kịch bản tắt flag và người trực | Tôi | Thứ Sáu 9/1 |
-
-## Chưa chốt
-
-- Ai trả lời CSKH trong hai ngày rollout đầu tiên [41:15].
-- Có gửi push báo tính năng mới hay không. Thảo nghiêng về không [43:00].
-`;
-
-const LINES: [number, "me" | "others", string][] = [
-  [4, "me", "Chào mọi người, hôm nay mình chốt scope cho bản 2.4 nhé, cố gắng xong trong 45 phút."],
-  [16, "others", "Ok anh. Em có chuẩn bị số liệu checkout tháng 12, em share màn hình luôn."],
-  [28, "me", "Ừ em share đi."],
-  [245, "others", "Đây là funnel từ PostHog. Bước địa chỉ rớt 38%, trong khi bước thanh toán chỉ khoảng 19%."],
-  [262, "others", "Trung bình họ mất 74 giây ở màn này, chủ yếu là chọn tỉnh, quận, phường."],
-  [281, "me", "Người đã mua rồi thì sao, có phải nhập lại không?"],
-  [289, "others", "Có ạ. App chỉ nhớ khi họ bấm Lưu, mà gần như không ai bấm."],
-  [410, "others", "Khoan, số Android có thể bị đếm trùng. Event checkout started bắn hai lần khi xoay màn hình."],
-  [424, "others", "Để em lọc lại, nhưng em nghĩ kết luận vẫn vậy."],
-  [570, "others", "Em demo prototype nhé. Tất cả nằm trên một trang, địa chỉ tự điền từ đơn gần nhất."],
-  [588, "me", "Nhìn gọn đấy. Nút đặt hàng luôn ở đáy à?"],
-  [596, "others", "Dạ, sticky ở đáy, bàn phím mở lên thì nó đẩy theo."],
-  [760, "me", "Phí ship phải hiện trước phần thanh toán. CSKH nói đây là câu hỏi nhiều nhất."],
-  [774, "others", "Vậy em đưa lên ngay dưới địa chỉ."],
-  [835, "others", "Còn mã giảm giá thì em muốn thu gọn lại, ai có mã thì mở ra."],
-  [910, "others", "Về Apple Pay, bên cổng thanh toán chưa ký xong hợp đồng, em sợ không kịp."],
-  [925, "me", "Vậy dời sang 2.5. Bản này giữ COD với MoMo thôi."],
-  [1290, "others", "API phí ship p95 đang khoảng 2,1 giây. Em định cache theo kho và quận, 10 phút."],
-  [1308, "me", "Nếu giữa ngày đổi bảng giá thì sao?"],
-  [1315, "others", "Chỗ đó em chưa xử lý, để em nghĩ thêm cách clear cache."],
-  [2000, "me", "Mình rollout 20% trong hai ngày đầu, theo phần trăm user chứ đừng theo khu vực."],
-  [2015, "others", "Ok, em dùng feature flag checkout v2."],
-  [2205, "me", "Crash rate quá 0,5% trong 24 giờ đầu thì tắt flag luôn, khỏi họp."],
-  [2475, "others", "Hai ngày đó ai trả lời CSKH ạ?"],
-  [2483, "me", "Để anh hỏi lại team support rồi báo."],
-  [2580, "others", "Em nghĩ không cần push notification, để người dùng tự gặp."],
-  [2790, "me", "Rồi, cảm ơn mọi người. Mình gửi biên bản sau nhé."],
-];
-
-const toSegments = (lines: typeof LINES): Segment[] =>
+const toSegments = (lines: Line[]): Segment[] =>
   lines.map(([start, speaker, text]) => ({ start, end: start + Math.max(3, text.length / 14), speaker, text }));
 
 const slide = (title: string, rows: [string, number][]) =>
@@ -107,8 +32,8 @@ const slide = (title: string, rows: [string, number][]) =>
   );
 
 const FILES: Record<string, string> = {
-  "mock/a.jpg": slide("Checkout tháng 12", [["Giỏ hàng", 100], ["Địa chỉ", 62], ["Thanh toán", 50], ["Đặt hàng", 46]]),
-  "mock/b.jpg": slide("Rollout checkout_v2", [["15/1", 20], ["17/1", 50], ["20/1", 100]]),
+  "mock/a.jpg": slide("Checkout funnel, December", [["Cart", 100], ["Address", 62], ["Payment", 50], ["Order placed", 46]]),
+  "mock/b.jpg": slide("checkout_v2 rollout", [["January 14", 20], ["January 18", 50], ["January 21", 100]]),
   // Served by the dev server only, so it never ships with the app.
   "mock/video.mp4": "/src/api/mock-assets/demo.mp4",
 };
@@ -128,7 +53,7 @@ function makeMeeting(id: string, title: string, startedAt: string, durationSec: 
   return {
     id, title, startedAt, durationSec,
     status: "ready", error: null, hasVideo: true,
-    segments: toSegments(LINES), recap: RECAP, chat: [], shots: SHOTS,
+    language: "en", segments: toSegments(EN.lines), recap: EN.recap, chat: [], shots: SHOTS,
     videoPath: "mock/video.mp4", busy: false,
     chatRequests: [], chatSteps: [], chatText: "", saved: null,
     ...extra,
@@ -139,60 +64,52 @@ const message = (role: ChatMessage["role"], text: string, extra: Partial<ChatMes
   role, text, at: new Date().toISOString(), attachments: [], steps: [], files: [], ...extra,
 });
 
-const EXPORT_COMMAND = `python3 - <<'PY'
-from openpyxl import Workbook
-from openpyxl.styles import Font
-
-book = Workbook()
-sheet = book.active
-sheet.title = "Việc cần làm"
-sheet.append(["Việc", "Người làm", "Hạn"])
-for cell in sheet[1]:
-    cell.font = Font(bold=True)
-sheet.append(["Lọc lại event trùng trên Android", "Linh", "31/12"])
-sheet.append(["Sửa prototype checkout", "Thảo", "2/1"])
-sheet.append(["Cache phí ship, đo lại p95", "Huy", "6/1"])
-sheet.append(["Viết kịch bản tắt flag", "Tôi", "9/1"])
-book.save("viec-can-lam.xlsx")
-PY`;
-
-const CLAUDE_ERROR = "Claude báo đã hết hạn mức sử dụng. Thử lại sau 15:00.";
+const CLAUDE_ERROR = "Claude has reached its usage limit. Try again after 15:00.";
 
 function seed(): MeetingDetail[] {
   return [
-    makeMeeting("m1", "Sprint planning 2.4: checkout mới", daysAgo(0, 9, 32), 2832, {
+    makeMeeting("m1", "Sprint planning 2.4: new checkout", daysAgo(0, 9, 32), 2832, {
       chat: [
-        { role: "user", text: "Tôi phải làm gì, hạn khi nào?", at: daysAgo(0, 10, 30), attachments: [], steps: [], files: [] },
-        { role: "assistant", text: "Bạn có **hai việc**:\n\n- Viết kịch bản tắt flag và phân người trực, hạn thứ Sáu 9/1 [36:45].\n- Hỏi team support ai trả lời CSKH trong hai ngày rollout đầu [41:15]. Việc này chưa có hạn.", at: daysAgo(0, 10, 31), attachments: [], steps: [], files: [] },
+        { role: "user", text: "What do I need to do, and by when?", at: daysAgo(0, 10, 30), attachments: [], steps: [], files: [] },
+        { role: "assistant", text: "You have **two things** to do:\n\n- Write the plan for turning the flag off and decide who is on call, due Friday, January 8 [36:45].\n- Ask the support team who answers tickets during the first two days of the rollout [41:15]. No date was set for this one.", at: daysAgo(0, 10, 31), attachments: [], steps: [], files: [] },
       ],
     }),
-    makeMeeting("m2", "1:1 với Thảo", daysAgo(1, 16, 0), 1710),
-    makeMeeting("m3", "Demo khách hàng Lotus Logistics", daysAgo(1, 10, 5), 4380, { status: "recap_failed", error: CLAUDE_ERROR, recap: null }),
-    makeMeeting("m4", "Review thiết kế màn theo dõi đơn", daysAgo(4, 14, 0), 3120),
-    makeMeeting("m5", "Phỏng vấn Senior Flutter: Nguyễn Hoàng Anh Khoa, vòng kỹ thuật", daysAgo(6, 9, 0), 3660),
-    makeMeeting("m6", "Họp với cổng thanh toán về Apple Pay", daysAgo(38, 15, 30), 2460, { hasVideo: false, videoPath: null }),
-    makeMeeting("m7", "Retro tháng 11", daysAgo(40, 17, 0), 2940, { hasVideo: false, videoPath: null }),
+    makeMeeting("m2", "1:1 with Ingrid", daysAgo(1, 16, 0), 1710),
+    makeMeeting("m3", "Customer demo: Halden Freight", daysAgo(1, 10, 5), 4380, { status: "recap_failed", error: CLAUDE_ERROR, recap: null }),
+    makeMeeting("m4", VI.title, daysAgo(4, 14, 0), 1260, { language: "vi", segments: toSegments(VI.lines), recap: VI.recap, shots: [] }),
+    makeMeeting("m5", "Senior Flutter interview: Oluwaseun Adeyemi-Lindqvist, technical round", daysAgo(6, 9, 0), 3660),
+    makeMeeting("m6", "Apple Pay contract with the payment provider", daysAgo(38, 15, 30), 2460, { hasVideo: false, videoPath: null }),
+    makeMeeting("m7", "November retro", daysAgo(40, 17, 0), 2940, { hasVideo: false, videoPath: null }),
   ];
 }
 
+const scripts = () =>
+  SCRIPTS.map(({ language, title, lines, recap }, i) =>
+    makeMeeting(`s${i}`, title, daysAgo(0, 15 + i, 0), 900, { language, segments: toSegments(lines), recap, shots: [] }),
+  );
+
 export function createMockApi(): Api {
-  const scenario = new URLSearchParams(window.location.search).get("scenario") ?? "";
-  const store = new Map((scenario === "empty" ? [] : seed()).map((m) => [m.id, m]));
+  const query = new URLSearchParams(window.location.search);
+  const scenario = query.get("scenario") ?? "";
+  const machine: Language = query.get("lang") === "vi" ? "vi" : "en";
+  const store = new Map((scenario === "empty" ? [] : [...seed(), ...(scenario === "scripts" ? scripts() : [])]).map((m) => [m.id, m]));
   const listeners = new Map<string, Set<(payload: never) => void>>();
   const cancelled = new Set<string>();
   /** Open requests, by request id; null means the turn was stopped. */
   const waiting = new Map<string, (answer: ChatAnswer | null) => void>();
   const always = new Set<string>();
-  let settings: Settings = { glossary: "PostHog\nLotus Logistics\ncheckout_v2, MoMo, CSKH", videoRetentionDays: 30, chatModel: "default", chatMode: "edits", saveFolder: scenario === "saves" || scenario === "save-error" ? "/Users/demo/Documents/Cuộc họp" : null };
+  let settings: Settings = { glossary: "PostHog\nHalden Freight\ncheckout_v2, p95, Priya Raman", videoRetentionDays: 30, chatModel: "default", chatMode: "edits", saveFolder: scenario === "saves" || scenario === "save-error" ? "/Users/demo/Documents/Meetings" : null, language: null, askLanguage: scenario !== "no-ask" && scenario !== "fixed-missing", meetingLanguage: scenario === "empty" ? null : scenario === "last-spanish" ? "es" : scenario === "fixed-missing" ? "de" : "en" };
   let active: MeetingDetail | null = null;
   let timer = 0;
+  let stopDownload: (() => void) | null = null;
+  let downloads = 0;
 
   const status: AppStatus = {
     screen: scenario === "no-permission" ? "undetermined" : "granted",
     mic: scenario === "no-permission" || scenario === "no-mic" ? "undetermined" : "granted",
     claude: scenario === "no-claude" || scenario === "setup-error" ? "missing" : scenario === "logged-out" ? "logged_out" : "ready",
     displays: [
-      { id: 1, name: "Màn hình MacBook", width: 1512, height: 982, isMain: true },
+      { id: 1, name: "MacBook display", width: 1512, height: 982, isMain: true },
       { id: 2, name: "DELL U2723QE", width: 2560, height: 1440, isMain: false },
     ],
     activeMeetingId: null,
@@ -202,12 +119,12 @@ export function createMockApi(): Api {
   function emit<K extends keyof Events>(event: K, payload: Events[K]) {
     listeners.get(event)?.forEach((handler) => handler(payload as never));
   }
-  const summary = ({ id, title, startedAt, durationSec, status, error, hasVideo }: MeetingDetail): Meeting => ({
-    id, title, startedAt, durationSec, status, error, hasVideo,
+  const summary = ({ id, title, startedAt, durationSec, status, error, hasVideo, language }: MeetingDetail): Meeting => ({
+    id, title, startedAt, durationSec, status, error, hasVideo, language,
   });
   const find = (id: string) => {
     const meeting = store.get(id);
-    if (!meeting) throw "Không tìm thấy cuộc họp này.";
+    if (!meeting) throw "This meeting could not be found.";
     return meeting;
   };
   const update = (meeting: MeetingDetail, patch: Partial<MeetingDetail>) => {
@@ -236,7 +153,7 @@ export function createMockApi(): Api {
       if (stale()) return;
       show("installing");
       await wait(2500);
-      if (scenario === "setup-error" && !stale()) return show("error", { message: "Không kết nối được tới Claude. Kiểm tra mạng rồi thử lại." });
+      if (scenario === "setup-error" && !stale()) return show("error", { message: "Could not reach Claude. Check your connection and try again." });
     }
     if (stale()) return;
     show("signing_in");
@@ -263,23 +180,23 @@ export function createMockApi(): Api {
     cancelled.delete(meeting.id);
     update(meeting, { status: "recapping", busy: true, error: null });
     await wait(600);
-    await stream(meeting.id, "recap", "Đang đọc transcript. Có ba chủ đề chính: phễu checkout, thiết kế một trang và kế hoạch rollout. Đang xem hai ảnh chụp màn hình để lấy số liệu. Đang đối chiếu mốc giờ rồi viết biên bản.");
+    await stream(meeting.id, "recap", "Reading the transcript. There are three main topics: the checkout funnel, the one-page design, and the rollout plan. Looking at two screenshots for the numbers. Checking the timestamps, then writing the recap.");
     const error = cancelled.has(meeting.id)
-      ? "Đã dừng theo yêu cầu."
+      ? "Stopped, as you asked."
       : status.claude === "missing"
-        ? "Chưa tìm thấy Claude Code trên máy."
+        ? "Claude Code was not found on this computer."
         : scenario === "failed" || status.claude === "logged_out"
           ? CLAUDE_ERROR
           : null;
     update(meeting, error
       ? { status: "recap_failed", error, busy: false }
-      : { status: "ready", recap: RECAP.replace(/^# .*$/m, `# ${meeting.title}`), busy: false });
+      : { status: "ready", recap: (meeting.language === "vi" ? VI : EN).recap.replace(/^# .*$/m, `# ${meeting.title}`), busy: false });
     emit("claude:done", { meetingId: meeting.id, kind: "recap", error });
   }
 
   function saveCopy(meeting: MeetingDetail) {
     if (!settings.saveFolder) return;
-    if (scenario === "save-error") return update(meeting, { saved: { path: settings.saveFolder, pending: false, error: `Không thấy thư mục ${settings.saveFolder}.` } });
+    if (scenario === "save-error") return update(meeting, { saved: { path: settings.saveFolder, pending: false, error: `The folder ${settings.saveFolder} could not be found.` } });
     const pending = meeting.status === "transcribing" || meeting.status === "recapping";
     const path = `${settings.saveFolder}/2026-12-30 09-32 ${meeting.title.replace(/[:/]/g, "_")}`;
     update(meeting, { saved: { path, pending, error: null } });
@@ -315,54 +232,54 @@ export function createMockApi(): Api {
     let recap = meeting.recap;
     await wait(700);
     if (/excel|xlsx/i.test(text)) {
-      await doStep(meeting, "Đọc file", "recap.md", 600);
-      await doStep(meeting, "Đọc file", "transcript.md", 600);
-      const step = { id: crypto.randomUUID(), label: "Chạy lệnh", detail: EXPORT_COMMAND };
+      await doStep(meeting, "Read file", "recap.md", 600);
+      await doStep(meeting, "Read file", "transcript.md", 600);
+      const step = { id: crypto.randomUUID(), label: "Run a command", detail: EXPORT_COMMAND };
       if (!cancelled.has(id)) putStep(meeting, { ...step, status: "running" });
       const free = options.mode === "auto" || always.has(id);
       const answer: ChatAnswer | null = free
         ? { kind: "permission", decision: "allow" }
-        : await ask(meeting, { id: crypto.randomUUID(), kind: "permission", title: "Chạy lệnh", detail: EXPORT_COMMAND, canAlways: true });
+        : await ask(meeting, { id: crypto.randomUUID(), kind: "permission", title: "Run a command", detail: EXPORT_COMMAND, canAlways: true });
       const allowed = answer?.kind === "permission" && answer.decision !== "deny" && !cancelled.has(id);
       if (allowed) await wait(900);
       if (answer) putStep(meeting, { ...step, status: allowed ? "ok" : "error" });
       if (allowed) {
-        await doStep(meeting, "Kiểm tra file", "viec-can-lam.xlsx", 600);
-        files.push({ name: "viec-can-lam.xlsx", path: "/Users/demo/meeting/viec-can-lam.xlsx", bytes: 8_640 });
-        await say("Đã xuất **4 việc** ra file Excel.\n\n| Việc | Người làm | Hạn |\n| --- | --- | --- |\n| Lọc event trùng | Linh | 31/12 |\n| Sửa prototype | Thảo | 2/1 |\n| Cache phí ship | Huy | 6/1 |\n| Kịch bản tắt flag | Tôi | 9/1 |\n\nMuốn đưa vào Google Sheets thì dán công thức này:\n\n```\n=IMPORTRANGE(\"viec-can-lam\"; \"A1:C5\")\n```\n");
+        await doStep(meeting, "Read file", "action-items.xlsx", 600);
+        files.push({ name: "action-items.xlsx", path: "/Users/demo/meeting/action-items.xlsx", bytes: 8_640 });
+        await say("Exported **4 action items** to Excel.\n\n| Task | Owner | Due |\n| --- | --- | --- |\n| Filter duplicate events | Priya | Dec 31 |\n| Update the prototype | Ingrid | Jan 4 |\n| Cache shipping rates | Mateo | Jan 6 |\n| Plan for turning the flag off | Me | Jan 8 |\n\nTo use it in Google Sheets, paste this formula:\n\n```\n=IMPORTRANGE(\"action-items\"; \"A1:C5\")\n```\n");
       } else if (answer) {
-        await say("Bạn đã từ chối chạy lệnh nên tôi chưa tạo file. Tôi có thể ghi danh sách việc thành bảng ngay trong biên bản, không cần chạy lệnh.");
+        await say("You didn’t allow the command, so I haven’t made the file. I can put the action items in a table in the recap instead, which needs no command.");
       }
     } else if (/email/i.test(text)) {
-      await doStep(meeting, "Đọc file", "recap.md");
+      await doStep(meeting, "Read file", "recap.md");
       const answer = await ask(meeting, {
         id: crypto.randomUUID(),
         kind: "question",
         questions: [
-          { question: "Email này gửi cho ai?", header: "Người nhận", multiSelect: false, options: [
-            { label: "Cả nhóm dự án", description: "Linh, Huy, Thảo" },
-            { label: "Ban giám đốc", description: "Ngắn hơn, tập trung vào ngày phát hành và rủi ro" },
+          { question: "Who is this email for?", header: "Recipients", multiSelect: false, options: [
+            { label: "The project team", description: "Priya, Mateo, Ingrid" },
+            { label: "Leadership", description: "Shorter, with a focus on the release date and the risks" },
           ] },
-          { question: "Cần có những phần nào?", header: "Nội dung", multiSelect: true, options: [
-            { label: "Quyết định", description: "" },
-            { label: "Việc cần làm", description: "" },
-            { label: "Điểm chưa chốt", description: "" },
+          { question: "What should it include?", header: "Content", multiSelect: true, options: [
+            { label: "Decisions", description: "" },
+            { label: "Action items", description: "" },
+            { label: "Open questions", description: "" },
           ] },
         ],
       });
       if (answer?.kind === "question") {
         const [to, parts] = Object.values(answer.answers);
-        await say(`**Tiêu đề:** Kết quả họp sprint 2.4\n\nGửi ${to},\n\nCheckout một trang sẽ ra ngày 15/1, rollout 20% trong hai ngày đầu [33:20]. Email gồm: ${parts}.`);
+        await say(`**Subject:** Sprint 2.4: what we decided\n\nFor: ${to}\n\nThe one-page checkout ships on January 14, to 20% of users for the first two days [33:20]. Included: ${parts}.`);
       }
-    } else if (/sửa|rút|thêm|đổi/i.test(text)) {
-      await doStep(meeting, "Đọc file", "recap.md");
-      await doStep(meeting, "Sửa file", "recap.md");
-      await say("Đã sửa biên bản: ngày phát hành ghi rõ là **thứ Năm 15/1 lúc 10:00**, và thêm bạn là người chốt lịch trực CSKH [41:15].");
+    } else if (/\b(edit|change|shorten|add|fix)\b/i.test(text)) {
+      await doStep(meeting, "Read file", "recap.md");
+      await doStep(meeting, "Edit file", "recap.md");
+      await say("I edited the recap: the release is now **Thursday, January 14 at 10:00**, and you are named as the one who settles the support schedule [41:15].");
       recap = recap
-        ?.replace("**thứ Năm 15/1**", "**thứ Năm 15/1 lúc 10:00**")
-        .replace("- Ai trả lời CSKH trong hai ngày rollout đầu tiên [41:15].", "- Ai trả lời CSKH trong hai ngày rollout đầu tiên. Bạn là người chốt [41:15].") ?? null;
+        ?.replace("**Thursday, January 14**", "**Thursday, January 14 at 10:00**")
+        .replace("- Who answers support tickets during the first two days of the rollout [41:15].", "- Who answers support tickets during the first two days of the rollout. You will settle it [41:15].") ?? null;
     } else {
-      await say("Còn **hai điều** chưa chốt:\n\n- Người trả lời CSKH trong hai ngày rollout đầu [41:15].\n- Có gửi push báo tính năng mới hay không [43:00].\n\nNgoài ra, cache phí ship chưa xử lý trường hợp đổi bảng giá giữa ngày [21:48].");
+      await say("**Two things** are still open:\n\n- Who answers support tickets during the first two days of the rollout [41:15].\n- Whether to announce the new checkout with a push notification [43:00].\n\nAlso, the shipping cache does not yet handle rates that change during the day [21:48].");
     }
     const steps = meeting.chatSteps.map((s): ChatStep => (s.status === "running" ? { ...s, status: "error" } : s));
     if (meeting.chatText || steps.length > 0) meeting.chat.push(message("assistant", meeting.chatText, { steps, files }));
@@ -386,11 +303,14 @@ export function createMockApi(): Api {
       status[kind] = "granted";
     },
 
-    startRecording: async () => {
+    startRecording: async (_displayId, language) => {
       await wait(500);
+      if (!isInstalled(language)) throw "This language has not been downloaded yet.";
+      settings = { ...settings, meetingLanguage: language };
+      const { lines, untitled } = language === "vi" ? VI : EN;
       const now = new Date();
-      const meeting = makeMeeting(`r${now.getTime()}`, `Cuộc họp ${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`, now.toISOString(), 0, {
-        status: "recording", segments: [], recap: null, shots: [], videoPath: null, hasVideo: false,
+      const meeting = makeMeeting(`r${now.getTime()}`, `${untitled} ${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`, now.toISOString(), 0, {
+        language, status: "recording", segments: [], recap: null, shots: [], videoPath: null, hasVideo: false,
       });
       store.set(meeting.id, meeting);
       active = meeting;
@@ -399,11 +319,11 @@ export function createMockApi(): Api {
       timer = window.setInterval(() => {
         const elapsedSec = (performance.now() - started) / 1000;
         meeting.durationSec = elapsedSec;
-        const mine = LINES[next % LINES.length]![1] === "me";
+        const mine = lines[next % lines.length]![1] === "me";
         const voice = () => 0.04 + Math.random() * 0.3;
         emit("recording:tick", { meetingId: meeting.id, elapsedSec, micLevel: mine ? voice() : 0.002, systemLevel: mine ? 0.002 : voice() });
         if (elapsedSec > 2 + next * 2.4) {
-          const [, speaker, text] = LINES[next % LINES.length]!;
+          const [, speaker, text] = lines[next % lines.length]!;
           const segment: Segment = { start: Math.max(0, elapsedSec - 2), end: elapsedSec, speaker, text };
           meeting.segments.push(segment);
           emit("transcript:segment", { meetingId: meeting.id, segment });
@@ -413,14 +333,14 @@ export function createMockApi(): Api {
       return summary(meeting);
     },
     stopRecording: async () => {
-      if (!active) throw "Không có bản ghi nào đang chạy.";
+      if (!active) throw "Nothing is being recorded.";
       const meeting = active;
       window.clearInterval(timer);
       await wait(700);
       active = null;
       update(meeting, { status: "transcribing", hasVideo: true, videoPath: "mock/video.mp4" });
       void wait(300).then(() => saveCopy(meeting));
-      void wait(2500).then(() => writeRecap(Object.assign(meeting, { shots: SHOTS })));
+      void wait(2500).then(() => writeRecap(Object.assign(meeting, { shots: meeting.language === "vi" ? [] : SHOTS })));
       return summary(meeting);
     },
     discardRecording: async () => {
@@ -432,7 +352,7 @@ export function createMockApi(): Api {
 
     listMeetings: async () => {
       await wait(250);
-      if (scenario === "load-error") throw "Không đọc được thư mục cuộc họp.";
+      if (scenario === "load-error") throw "The meetings folder could not be read.";
       return [...store.values()].map(summary);
     },
     getMeeting: async (id) => {
@@ -448,27 +368,27 @@ export function createMockApi(): Api {
       store.delete(id);
     },
     revealMeeting: async () => {
-      throw "Chỉ mở được thư mục trong app thật.";
+      throw "Folders only open in the real app.";
     },
 
     pickSaveFolder: async () => {
       await wait(400);
-      return (settings.saveFolder = "/Users/demo/Documents/Cuộc họp");
+      return (settings.saveFolder = "/Users/demo/Documents/Meetings");
     },
     saveMeeting: async (id) => {
       await wait(900);
-      settings.saveFolder ??= "/Users/demo/Documents/Cuộc họp";
+      settings.saveFolder ??= "/Users/demo/Documents/Meetings";
       saveCopy(find(id));
       return true;
     },
     revealSaved: async () => {
-      throw "Chỉ mở được thư mục trong app thật.";
+      throw "Folders only open in the real app.";
     },
 
     runRecap: async (id) => void writeRecap(find(id)),
     sendChat: async (id, text, options) => {
       const meeting = find(id);
-      if (meeting.busy) throw "Claude đang trả lời. Chờ xong hoặc bấm dừng.";
+      if (meeting.busy) throw "Claude is still answering. Wait for it, or press stop.";
       cancelled.delete(id);
       Object.assign(meeting, { busy: true, chatText: "", chatSteps: [], chatRequests: [] });
       meeting.chat.push(message("user", text, { attachments: options.attachments.map((path) => path.split("/").pop() ?? path) }));
@@ -477,7 +397,7 @@ export function createMockApi(): Api {
     answerChat: async (id, requestId, answer) => {
       await wait(200);
       const settle = waiting.get(requestId);
-      if (!settle) throw "Yêu cầu này đã đóng.";
+      if (!settle) throw "This request is already closed.";
       if (answer.kind === "permission" && answer.decision === "always") always.add(id);
       settle(answer);
     },
@@ -487,14 +407,14 @@ export function createMockApi(): Api {
     },
     pickFiles: async () => {
       await wait(200);
-      return ["/Users/demo/Documents/bang-gia-ship-2026.pdf"];
+      return ["/Users/demo/Documents/shipping-rates-2027.pdf"];
     },
     saveAttachment: async (_id, name) => {
       await wait(400);
       return `/Users/demo/meeting/attachments/${name}`;
     },
     openFile: async () => {
-      throw "Chỉ mở được file trong app thật.";
+      throw "Files only open in the real app.";
     },
     getClaudeSetup: async () => ({ ...setup }),
     setupClaude: async () => {
@@ -507,7 +427,7 @@ export function createMockApi(): Api {
     submitClaudeCode: async (code) => {
       await wait(500);
       setupRun += 1;
-      if (code.trim() === "sai") show("error", { message: "Mã chưa đúng. Hãy thử lại, rồi chép toàn bộ mã trên trang web." });
+      if (code.trim() === "wrong") show("error", { message: "That code is not right. Try again and copy the whole code from the page." });
       else connected();
     },
     reopenClaudeLogin: async () => {},
@@ -517,10 +437,30 @@ export function createMockApi(): Api {
 
     openInClaude: async (id) => {
       await wait(900);
-      if (find(id).busy) throw "Claude đang trả lời trong app. Chờ xong rồi mở tiếp.";
-      throw "Không mở được Claude Desktop. Hãy cài Claude Desktop rồi thử lại.";
+      if (find(id).busy) throw "Claude is still answering in the app. Wait for it to finish, then try again.";
+      throw "Could not open Claude Desktop. Install Claude Desktop and try again.";
     },
 
+    listMeetingLanguages: async () => {
+      await wait(80);
+      return spokenLanguages();
+    },
+    prepareLanguage: async (code) => {
+      const total = spokenLanguages().find((l) => l.code === code)?.downloadBytes ?? 0;
+      let stopped = false;
+      stopDownload = () => (stopped = true);
+      downloads += 1;
+      for (let received = 0; received < total; ) {
+        await wait(120);
+        if (stopped) throw "The download was stopped.";
+        if (scenario === "download-error" && downloads === 1 && received > total * 0.4) throw "The connection was lost. Check your internet and try again.";
+        received = Math.min(total, received + total / 22);
+        emit("language:progress", { code, received, total });
+      }
+      install(code);
+    },
+    cancelLanguageDownload: async () => stopDownload?.(),
+    getLanguage: async () => settings.language ?? machine,
     getSettings: async () => {
       await wait(150);
       return { ...settings };
@@ -529,6 +469,7 @@ export function createMockApi(): Api {
       await wait(250);
       settings = { ...value };
     },
+    resetSettings: () => wait(250),
 
     fileUrl: (path) => FILES[path] ?? path,
     on: (event, handler) => {

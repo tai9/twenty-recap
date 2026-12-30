@@ -1,6 +1,7 @@
 //! Finding the CLI, starting it with a clean environment and reading its stream-json output.
 use crate::Cancel;
 use anyhow::anyhow;
+use recap_lang::{tr, trf};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -133,15 +134,15 @@ fn clean_env(command: &mut Command, bin: &Path, windows: bool) {
 pub fn open_desktop(bin: &Path, dir: &Path, session: &str, timeout: Duration) -> anyhow::Result<()> {
     // A batch file cannot be started without cmd.exe; the link is the way then.
     if !bin.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
-        return Err(anyhow!("Claude Code bản này không mở được phiên trong Claude Desktop."));
+        return Err(anyhow!(tr!("This version of Claude Code cannot open the session in Claude Desktop.", "Claude Code bản này không mở được phiên trong Claude Desktop.")));
     }
     let env = console_env(std::env::vars_os());
     let resume = format!("--resume={session}");
     match crate::windows::run_in_hidden_console(bin, &["--desktop", &resume], dir, env, timeout) {
         Ok(Some(true)) => Ok(()),
-        Ok(Some(false)) => Err(anyhow!("Claude Code không mở được phiên trong Claude Desktop.")),
-        Ok(None) => Err(anyhow!("Claude Desktop không phản hồi.")),
-        Err(e) => Err(anyhow!("Không chạy được Claude Code ({e}).")),
+        Ok(Some(false)) => Err(anyhow!(tr!("Claude Code could not open the session in Claude Desktop.", "Claude Code không mở được phiên trong Claude Desktop."))),
+        Ok(None) => Err(anyhow!(tr!("Claude Desktop did not respond.", "Claude Desktop không phản hồi."))),
+        Err(e) => Err(anyhow!(trf!("Could not run Claude Code ({e}).", "Không chạy được Claude Code ({e})."))),
     }
 }
 
@@ -160,17 +161,17 @@ pub fn open_desktop(bin: &Path, dir: &Path, session: &str, timeout: Duration) ->
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| anyhow!("Không chạy được Claude Code ({e})."))?;
+        .map_err(|e| anyhow!(trf!("Could not run Claude Code ({e}).", "Không chạy được Claude Code ({e}).")))?;
     let mut child = Running::new(child, false, true);
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         match child.child.try_wait()? {
             Some(status) if status.success() => return Ok(()),
-            Some(_) => return Err(anyhow!("Claude Code không mở được phiên trong Claude Desktop.")),
+            Some(_) => return Err(anyhow!(tr!("Claude Code could not open the session in Claude Desktop.", "Claude Code không mở được phiên trong Claude Desktop."))),
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-    Err(anyhow!("Claude Desktop không phản hồi."))
+    Err(anyhow!(tr!("Claude Desktop did not respond.", "Claude Desktop không phản hồi.")))
 }
 
 /// Whether the file is a CLI that starts; a cut off install is not. Blocking.
@@ -199,7 +200,7 @@ pub enum RunError {
 impl RunError {
     pub fn into_user_error(self) -> anyhow::Error {
         match self {
-            RunError::Cancelled => anyhow!("Đã dừng"),
+            RunError::Cancelled => anyhow!(tr!("Stopped", "Đã dừng")),
             RunError::Failed { message, .. } => anyhow!(message),
         }
     }
@@ -329,8 +330,12 @@ pub struct Process {
 
 impl Process {
     pub fn start(dir: &Path, args: &[&str]) -> Result<Process, RunError> {
-        let bin =
-            find().ok_or_else(|| failed("Không tìm thấy Claude Code trên máy này. Hãy cài Claude Code rồi thử lại."))?;
+        let bin = find().ok_or_else(|| {
+            failed(tr!(
+                "Claude Code was not found on this computer. Install Claude Code, then try again.",
+                "Không tìm thấy Claude Code trên máy này. Hãy cài Claude Code rồi thử lại."
+            ))
+        })?;
         let child = command(&bin)
             .args(args)
             .current_dir(dir)
@@ -338,7 +343,7 @@ impl Process {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| failed(format!("Không chạy được Claude Code ({e}).")))?;
+            .map_err(|e| failed(trf!("Could not run Claude Code ({e}).", "Không chạy được Claude Code ({e}).")))?;
         let mut child = Running::new(child, false, true);
         let stdin = child.child.stdin.take();
         let (lines_tx, lines) = mpsc::channel();
@@ -407,7 +412,7 @@ impl Process {
             .or_else(|| result["errors"][0].as_str())
             .or_else(|| stderr.lines().rev().find(|l| !l.trim().is_empty()))
             .or_else(|| result["subtype"].as_str())
-            .unwrap_or("Claude thoát mà không trả kết quả");
+            .unwrap_or_else(|| tr!("Claude exited without returning a result", "Claude thoát mà không trả kết quả"));
         let session_lost = stream.text.is_empty()
             && (result["startup_failure_reason"] == "resume_target_not_found"
                 || reason.contains("No conversation found")
@@ -451,20 +456,20 @@ pub fn run(
     if cancel.is_cancelled() { Err(RunError::Cancelled) } else { done }
 }
 
-/// A Vietnamese sentence for the common failures, followed by the CLI's own reason.
+/// A plain sentence for the common failures, followed by the CLI's own reason.
 fn explain(reason: &str) -> String {
     let lower = reason.to_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
     let summary = if has(&["/login", "not logged in", "authentication", "invalid api key", "oauth", "401"]) {
-        "Claude chưa đăng nhập. Mở Claude Code và đăng nhập lại."
+        tr!("Claude is not signed in. Open Claude Code and sign in again.", "Claude chưa đăng nhập. Mở Claude Code và đăng nhập lại.")
     } else if has(&["usage limit", "rate limit", "rate_limit", "session limit", "weekly limit", "limit reached", "hit your", "429"]) {
-        "Claude đã hết hạn mức. Đợi hạn mức làm mới rồi thử lại."
+        tr!("Claude has reached its usage limit. Wait for the limit to reset, then try again.", "Claude đã hết hạn mức. Đợi hạn mức làm mới rồi thử lại.")
     } else if has(&["enotfound", "econn", "etimedout", "eai_again", "network", "fetch failed", "connection", "unable to connect", "timed out"]) {
-        "Không kết nối được tới Claude. Kiểm tra mạng rồi thử lại."
+        tr!("Could not connect to Claude. Check your internet connection, then try again.", "Không kết nối được tới Claude. Kiểm tra mạng rồi thử lại.")
     } else if has(&["overloaded", "529"]) {
-        "Máy chủ Claude đang quá tải. Thử lại sau ít phút."
+        tr!("Claude's servers are overloaded. Try again in a few minutes.", "Máy chủ Claude đang quá tải. Thử lại sau ít phút.")
     } else {
-        "Claude báo lỗi."
+        tr!("Claude reported an error.", "Claude báo lỗi.")
     };
     format!("{summary} ({})", short(reason))
 }

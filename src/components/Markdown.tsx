@@ -66,8 +66,8 @@ const NO_SHOTS: Shot[] = [];
  * Shows text derived from what other people said, so it is treated as untrusted:
  * raw HTML is dropped, links are plain text, and only the app's own screenshots load.
  */
-export const Markdown = memo(function Markdown({ text, shots = NO_SHOTS, before = null, onJump }: {
-  text: string; shots?: Shot[]; before?: ReadonlySet<string> | null; onJump: (seconds: number) => void;
+export const Markdown = memo(function Markdown({ text, shots = NO_SHOTS, before = null, lang, onJump }: {
+  text: string; lang?: string; shots?: Shot[]; before?: ReadonlySet<string> | null; onJump: (seconds: number) => void;
 }) {
   const components = useMemo<Components>(
     () => ({
@@ -97,7 +97,7 @@ export const Markdown = memo(function Markdown({ text, shots = NO_SHOTS, before 
     [shots, onJump],
   );
   return (
-    <div className="prose selectable">
+    <div dir="auto" lang={lang} className="prose selectable">
       <ReactMarkdown skipHtml remarkPlugins={[remarkGfm, [remarkMarkChanges, { source: text, before }], remarkTimestamps]} components={components}>
         {text}
       </ReactMarkdown>

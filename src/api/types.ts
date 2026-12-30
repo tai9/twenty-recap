@@ -1,5 +1,29 @@
 /** Contract between the Rust backend and the UI. Keep in sync with src-tauri/src/model.rs. */
 
+/** Of the interface. */
+export type Language = "en" | "vi";
+
+/** Spoken in a meeting, as the recognizer names it: "en", "vi", "es", "uz-Cyrl". */
+export type LanguageCode = string;
+
+export interface SpokenLanguage {
+  code: LanguageCode;
+  /** In English. */
+  name: string;
+  nativeName: string;
+  /** False: needs `prepareLanguage` first. */
+  installed: boolean;
+  /** Languages in the same file come with one download. */
+  downloadBytes: number;
+}
+
+/** Bytes. */
+export interface LanguageProgress {
+  code: LanguageCode;
+  received: number;
+  total: number;
+}
+
 export type Speaker = "me" | "others";
 
 export interface Segment {
@@ -28,6 +52,8 @@ export interface Meeting {
   error: string | null;
   /** False once the video was removed by the retention rule. */
   hasVideo: boolean;
+  /** Spoken in the meeting; the transcript and the recap use it. */
+  language: LanguageCode;
 }
 
 export interface Shot {
@@ -57,7 +83,7 @@ export interface ChatOptions {
 /** One tool call, shown as a line while Claude works. The same id again is an update. */
 export interface ChatStep {
   id: string;
-  /** "Chạy lệnh", "Tạo file", "Gmail: List Labels". */
+  /** "Run a command", "Create file", "Gmail: List Labels". */
   label: string;
   /** Command or file name; may be empty. */
   detail: string;
@@ -171,6 +197,12 @@ export interface Settings {
   chatMode: ChatMode;
   /** Every recording is also copied here; null: only kept in the app. */
   saveFolder: string | null;
+  /** Of the interface; null follows the machine. */
+  language: Language | null;
+  /** False: Record starts at once in `meetingLanguage`. */
+  askLanguage: boolean;
+  /** Of the last recording, or the one chosen for all. Also set by the backend when one starts. */
+  meetingLanguage: LanguageCode | null;
 }
 
 export interface Events {
@@ -185,6 +217,7 @@ export interface Events {
   "claude:delta": { meetingId: string; kind: "recap" | "chat"; text: string };
   "claude:done": { meetingId: string; kind: "recap" | "chat"; error: string | null };
   "claude:setup": ClaudeSetup;
+  "language:progress": LanguageProgress;
   "chat:step": { meetingId: string; step: ChatStep };
   "chat:request": { meetingId: string; request: ChatRequest };
   /** Answered, cancelled, or the turn ended. */
@@ -197,7 +230,8 @@ export interface Api {
   requestPermission(kind: "screen" | "mic"): Promise<Permission>;
   openPrivacySettings(kind: "screen" | "mic"): Promise<void>;
 
-  startRecording(displayId: number | null): Promise<Meeting>;
+  /** `language` is what will be spoken and has to be installed; remembered as `Settings.meetingLanguage`. */
+  startRecording(displayId: number | null, language: LanguageCode): Promise<Meeting>;
   /** Resolves once the video is closed; transcription and recap then continue in the background. */
   stopRecording(): Promise<Meeting>;
   /** Stops and moves the recording to the Trash. */
@@ -242,8 +276,21 @@ export interface Api {
   reopenClaudeLogin(): Promise<void>;
   openDesktopDownload(): Promise<void>;
 
+  /** English, Vietnamese, then the others by English name. */
+  listMeetingLanguages(): Promise<SpokenLanguage[]>;
+  /** Downloads what the language needs; resolves when it can be used. Progress comes as `language:progress`. */
+  prepareLanguage(code: LanguageCode): Promise<void>;
+  /** The running `prepareLanguage` then rejects. */
+  cancelLanguageDownload(): Promise<void>;
+
+  /** Language of the interface in force: the saved choice, else the machine's. */
+  getLanguage(): Promise<Language>;
+  /** Fails when they cannot be read: defaults would be saved over them. */
   getSettings(): Promise<Settings>;
+  /** A new language is in force once this resolves. */
   saveSettings(settings: Settings): Promise<void>;
+  /** Starts over when the saved settings are damaged, keeping every video; does nothing when they can be read. */
+  resetSettings(): Promise<void>;
 
   /** Turns a local path into a URL the webview can load. */
   fileUrl(path: string): string;

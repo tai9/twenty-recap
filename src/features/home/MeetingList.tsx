@@ -4,6 +4,7 @@ import { Bars } from "../../components/Icon";
 import { ErrorNote, Skeleton } from "../../components/ui";
 import { errorText } from "../../lib/errors";
 import { useApiEvent, useWindowFocus } from "../../lib/hooks";
+import { htmlLang } from "../../lib/languages";
 import { groupByDay } from "../../lib/segments";
 import { formatDuration, formatTime } from "../../lib/time";
 import { t } from "../../strings";
@@ -47,7 +48,7 @@ export function MeetingList({ onOpen }: { onOpen: (id: string) => void }) {
         {items.map((m) => (
           <li key={m.id}>
             <button type="button" onClick={() => onOpen(m.id)} className="w-full rounded-lg px-3 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-offset-[-2px]">
-              <span className="line-clamp-2 text-[15px] leading-snug font-semibold">{m.title}</span>
+              <span dir="auto" lang={htmlLang(m.language)} className="line-clamp-2 text-left text-[15px] leading-snug font-semibold">{m.title}</span>
               <span className="mt-0.5 flex flex-wrap justify-between gap-x-3 text-[13px] text-ink-2 tabular-nums">
                 <span>{formatTime(m.startedAt)}, {formatDuration(m.durationSec)}</span>
                 <Status meeting={m} />
