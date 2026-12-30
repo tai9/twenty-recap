@@ -72,6 +72,20 @@ export function Message({ title, body, children }: { title: string; body?: React
   );
 }
 
+/** `total` null: nobody knows how much there is, so only the text tells. */
+export function Progress({ label, received, total, text }: { label: string; received: number; total: number | null; text: string }) {
+  return (
+    <>
+      {total !== null && (
+        <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={total} aria-valuenow={received} aria-valuetext={text} className="h-2 overflow-hidden rounded bg-line">
+          <div className="h-full origin-left bg-signal transition-transform duration-200 ease-out" style={{ transform: `scaleX(${total ? Math.min(1, received / total) : 0})` }} />
+        </div>
+      )}
+      <p className="mt-2 text-ink-2 tabular-nums">{text}</p>
+    </>
+  );
+}
+
 export function Skeleton({ label, rows = 5 }: { label: string; rows?: number }) {
   return (
     <div role="status" aria-label={label} className="space-y-3 py-2">

@@ -236,3 +236,34 @@ fn constant_motion_stays_under_450_mb_an_hour() {
     println!("{hour:.0} MB an hour, {} frames", probe(&rig.video(), "stream=nb_frames", "v"));
     assert!(hour < 450.0, "{hour:.0} MB an hour");
 }
+
+/// The only test that changes the language Swift speaks.
+#[test]
+fn swift_messages_follow_the_language() {
+    let dir = std::env::temp_dir().join(format!("recap-language-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("video.mp4"), "").unwrap();
+    let path = |name: &str| c_path(&dir.join(name)).unwrap();
+    let (video, shots) = (path("video.mp4"), path("shots"));
+    // A video that is already there is refused before anything else happens.
+    let refused = |vietnamese| {
+        unsafe { recap_set_vietnamese(vietnamese) };
+        let mut error = null_mut();
+        let handle = unsafe { recap_session_new(video.as_ptr(), shots.as_ptr(), 64, 64, false, null_mut(), on_event, &mut error) };
+        assert!(handle.is_null());
+        take(error).unwrap()
+    };
+    let (vi, en) = (refused(true), refused(false));
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(en.starts_with("There is already a video"), "{en}");
+    assert!(vi.starts_with("Đã có sẵn một video"), "{vi}");
+}
+
+/// Asks for a screen that does not exist, which fails before macOS is asked for any permission.
+#[test]
+fn a_recording_that_cannot_start_is_an_error_and_not_a_crash() {
+    let dir = std::env::temp_dir().join(format!("recap-no-start-{}", std::process::id()));
+    let options = Options { display_id: Some(u32::MAX - 1), video_path: dir.join("video.mp4"), shots_dir: dir.join("shots") };
+    assert!(Recorder::start(options, Box::new(|_| {})).is_err());
+    assert!(!dir.join("video.mp4").exists());
+}

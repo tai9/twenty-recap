@@ -1,6 +1,16 @@
 // The C interface used by src/macos.rs. Strings returned here are freed with recap_free.
 import AVFoundation
 import CoreGraphics
+import os
+
+/// The app's language, set from Rust. Read on the capture queues.
+private let vietnamese = OSAllocatedUnfairLock(initialState: false)
+
+/// The text in the app's language.
+func tr(_ english: String, _ other: String) -> String { vietnamese.withLock { $0 } ? other : english }
+
+@_cdecl("recap_set_vietnamese")
+public func recapSetVietnamese(_ on: Bool) { vietnamese.withLock { $0 = on } }
 
 typealias ErrorOut = UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
 

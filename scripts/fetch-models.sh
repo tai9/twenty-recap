@@ -17,4 +17,5 @@ fetch() {
 }
 
 fetch vi.tzf 3181dd5e2382c447fb09e204b90dd43f5cf93d44dab32ee20bb2b162cee139bb
+fetch en-es-it-pt.tzf 7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20
 fetch silero_vad.onnx 4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13

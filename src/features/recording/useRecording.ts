@@ -1,8 +1,9 @@
-import { useCallback, useRef, useState } from "react";
-import { api, type Meeting, type Segment } from "../../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, type LanguageCode, type Meeting, type Segment } from "../../api";
 import { errorText } from "../../lib/errors";
 import { useApiEvent } from "../../lib/hooks";
 import { mergeSegments } from "../../lib/segments";
+import { onLanguageChange } from "../../strings";
 
 export type RecordingPhase = "idle" | "starting" | "recording" | "stopping" | "discarding";
 
@@ -13,6 +14,8 @@ export function useRecording(onInterrupted: (meetingId: string, message: string)
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const id = useRef<string | null>(null);
+  // A finished sentence: it cannot follow the UI into another language.
+  useEffect(() => onLanguageChange(() => setError(null)), []);
 
   const reset = useCallback(() => {
     id.current = null;
@@ -40,11 +43,11 @@ export function useRecording(onInterrupted: (meetingId: string, message: string)
     onInterrupted(meetingId, message);
   });
 
-  const start = async (displayId: number | null) => {
+  const start = async (displayId: number | null, language: LanguageCode) => {
     setPhase("starting");
     setError(null);
     try {
-      begin(await api.startRecording(displayId), []);
+      begin(await api.startRecording(displayId, language), []);
     } catch (e) {
       setError(errorText(e));
       setPhase("idle");

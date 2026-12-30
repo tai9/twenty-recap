@@ -1,12 +1,16 @@
-import { useState, type ReactNode } from "react";
-import { api, type AppStatus } from "../../api";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api, type AppStatus, type LanguageCode, type Settings } from "../../api";
 import { Bars, Icon } from "../../components/Icon";
 import { ConnectClaude, useClaudeSetup } from "../../components/ConnectClaude";
 import { Steps } from "../../components/Setup";
 import { Button, ErrorNote, Skeleton } from "../../components/ui";
 import { connectView } from "../../lib/claude";
 import { errorText } from "../../lib/errors";
-import { t } from "../../strings";
+import { findLanguage, useLanguages } from "../../lib/languages";
+import { chooseLanguage, fixedLanguage, readSettings, updateSettings } from "../../lib/settings";
+import { currentLanguage, t } from "../../strings";
+import { LanguageDialog } from "./LanguageDialog";
+import { MeetingLanguage } from "./MeetingLanguage";
 
 const LOW_DISK_BYTES = 3e9;
 
@@ -16,13 +20,28 @@ interface Props {
   refresh: () => Promise<void>;
   starting: boolean;
   error: string | null;
-  onRecord: (displayId: number | null, button: HTMLElement) => void;
+  onRecord: (displayId: number | null, language: LanguageCode, button: HTMLElement) => void;
+  onError: (message: string) => void;
 }
 
-export function IdleStage({ status, statusError, refresh, starting, error, onRecord }: Props) {
+export function IdleStage({ status, statusError, refresh, starting, error, onRecord, onError }: Props) {
   const [picked, setPicked] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [asking, setAsking] = useState<{ mode: "start" | "choose"; download?: LanguageCode } | null>(null);
+  const { languages } = useLanguages();
+  const recordButton = useRef<HTMLButtonElement>(null);
   const setup = useClaudeSetup();
+
+  // Without them Record still works: it asks, and suggests the language of the UI.
+  useEffect(() => void readSettings().then(setSettings, () => {}), []);
+  const remember = (patch: Partial<Settings>) => {
+    setSettings((s) => s && { ...s, ...patch });
+    updateSettings(patch).catch((e) => {
+      onError(errorText(e));
+      void readSettings().then(setSettings, () => {});
+    });
+  };
 
   const run = async (action: () => Promise<unknown>) => {
     setActionError(null);
@@ -61,6 +80,15 @@ export function IdleStage({ status, statusError, refresh, starting, error, onRec
 
   const displays = status.displays;
   const display = displays.find((d) => d.id === picked) ?? displays.find((d) => d.isMain) ?? displays[0];
+  const fixed = settings && fixedLanguage(settings);
+  const last = settings?.meetingLanguage ?? null;
+  const start = (language: LanguageCode) => onRecord(displays.length > 1 ? (display?.id ?? null) : null, language, recordButton.current!);
+  const missing = (language: LanguageCode) => findLanguage(languages, language)?.installed === false;
+  const record = () => {
+    if (!fixed) setAsking({ mode: "start" });
+    else if (missing(fixed)) setAsking({ mode: "start", download: fixed });
+    else start(fixed);
+  };
   const micDenied = status.mic === "denied";
   const view = connectView(status.claude, setup);
   // Makes room for the connect card in a short window.
@@ -70,13 +98,39 @@ export function IdleStage({ status, statusError, refresh, starting, error, onRec
     <div className={`flex w-full max-w-sm flex-col items-center ${small ? "gap-4" : "gap-6"}`}>
       <button
         type="button"
+        ref={recordButton}
         disabled={starting}
-        onClick={(e) => onRecord(displays.length > 1 ? (display?.id ?? null) : null, e.currentTarget)}
+        aria-haspopup={fixed && !missing(fixed) ? undefined : "dialog"}
+        onClick={record}
         className={`wide flex size-48 shrink-0 flex-col items-center justify-center gap-3 rounded-full bg-signal text-xl font-semibold text-white transition-[background-color,transform] duration-200 ease-out hover:scale-[1.03] hover:bg-signal-hover focus-visible:outline-offset-4 active:scale-[0.97] ${small ? "[@media(max-height:760px)]:size-36" : ""}`}
       >
         {starting ? <Bars /> : <span className="size-6 rounded-full bg-white" />}
         {starting ? t.home.starting : t.home.record}
       </button>
+      {asking && (
+        <LanguageDialog
+          mode={asking.mode}
+          suggested={last ?? currentLanguage()}
+          mark={last && (asking.mode === "choose" && fixed ? t.meetingLanguage.current : t.meetingLanguage.last)}
+          download={asking.download}
+          onChoose={(language, dontAskAgain) => {
+            if (asking.mode === "choose") return remember(chooseLanguage(language));
+            start(language);
+            // Saved on the side: a failure here must not hold up the recording.
+            if (dontAskAgain) remember(chooseLanguage(language));
+            else setSettings((s) => s && { ...s, meetingLanguage: language });
+          }}
+          onClose={() => {
+            setAsking(null);
+            if (asking.mode === "choose") return;
+            // WebKit does not focus a clicked button, so it would not get the focus back by itself.
+            recordButton.current?.focus();
+          }}
+        />
+      )}
+
+      {settings && <MeetingLanguage settings={settings} disabled={starting} onOther={() => setAsking({ mode: "choose" })}
+        onChange={(language) => (language && missing(language) ? setAsking({ mode: "choose", download: language }) : remember(chooseLanguage(language)))} />}
 
       {displays.length > 1 && (
         <fieldset className="w-full" disabled={starting}>

@@ -1,6 +1,7 @@
 //! Files of a meeting folder as the chat sees them: what a turn made, what may be opened, what is attached.
 use anyhow::{Context, Result, bail};
 use recap_core::model::ChatFile;
+use recap_lang::{tr, trf};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -92,12 +93,12 @@ pub fn openable(dir: &Path, path: &Path) -> Result<Open> {
     // Canonical paths carry the case on disk, so comparing them is exact. `dunce` drops the `\\?\` that Windows
     // adds, which Explorer and many apps do not understand.
     if cfg!(windows) && has_stream(&path.to_string_lossy()) {
-        bail!("Chỉ mở được tệp trong thư mục của buổi họp này.");
+        bail!(tr!("Only files in this meeting's folder can be opened.", "Chỉ mở được tệp trong thư mục của buổi họp này."));
     }
-    let dir = dunce::canonicalize(dir).context("Không tìm thấy thư mục cuộc họp")?;
-    let file = dunce::canonicalize(path).context("Không tìm thấy tệp")?;
+    let dir = dunce::canonicalize(dir).context(tr!("The meeting's folder was not found", "Không tìm thấy thư mục cuộc họp"))?;
+    let file = dunce::canonicalize(path).context(tr!("The file was not found", "Không tìm thấy tệp"))?;
     if !file.starts_with(&dir) || !file.is_file() {
-        bail!("Chỉ mở được tệp trong thư mục của buổi họp này.");
+        bail!(tr!("Only files in this meeting's folder can be opened.", "Chỉ mở được tệp trong thư mục của buổi họp này."));
     }
     let known = file.extension().and_then(|e| e.to_str()).is_some_and(|e| LAUNCHABLE.contains(&e.to_lowercase().as_str()));
     #[cfg(unix)]
@@ -118,14 +119,14 @@ pub fn is_real_dir(path: &Path) -> bool {
 /// A path in `<dir>/attachments` under a safe version of `name` that is not taken.
 fn free_name(dir: &Path, name: &str) -> Result<PathBuf> {
     let folder = dir.join("attachments");
-    fs::create_dir_all(&folder).context("Không tạo được thư mục đính kèm")?;
+    fs::create_dir_all(&folder).context(tr!("Could not create the attachments folder", "Không tạo được thư mục đính kèm"))?;
     if !is_real_dir(&folder) {
-        bail!("Thư mục đính kèm của buổi họp này đã bị thay đổi.");
+        bail!(tr!("This meeting's attachments folder has been changed.", "Thư mục đính kèm của buổi họp này đã bị thay đổi."));
     }
     let name: String = name.rsplit(['/', '\\']).find(|p| !p.trim().is_empty()).unwrap_or_default().chars().filter(|c| !c.is_control()).collect();
     let name = name.trim().trim_start_matches('.');
     let name = if cfg!(windows) { windows_name(name) } else { name.to_string() };
-    let name = if name.is_empty() { "tep" } else { name.as_str() };
+    let name = if name.is_empty() { tr!("file", "tep") } else { name.as_str() };
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) => (stem, format!(".{extension}")),
         None => (name, String::new()),
@@ -142,23 +143,23 @@ fn free_name(dir: &Path, name: &str) -> Result<PathBuf> {
 /// Puts `data` in `<dir>/attachments` under a safe version of `name` that is not taken.
 pub fn attach(dir: &Path, name: &str, data: &[u8]) -> Result<PathBuf> {
     let path = free_name(dir, name)?;
-    fs::write(&path, data).context("Không lưu được tệp đính kèm")?;
+    fs::write(&path, data).context(tr!("Could not save the attachment", "Không lưu được tệp đính kèm"))?;
     Ok(path)
 }
 
 /// The path to mention for an attachment: what is elsewhere is copied into the meeting folder first.
 pub fn stage(dir: &Path, source: &Path) -> Result<PathBuf> {
-    let real = source.canonicalize().with_context(|| format!("Không tìm thấy tệp {}", source.display()))?;
+    let real = source.canonicalize().with_context(|| trf!("The file {} was not found", "Không tìm thấy tệp {}", source.display()))?;
     if !real.is_file() {
-        bail!("Chỉ đính kèm được tệp, không đính kèm được thư mục.");
+        bail!(tr!("Only files can be attached, not folders.", "Chỉ đính kèm được tệp, không đính kèm được thư mục."));
     }
-    let name = real.file_name().context("Tệp đính kèm không có tên")?;
+    let name = real.file_name().context(tr!("The attachment has no name", "Tệp đính kèm không có tên"))?;
     let folder = dir.join("attachments");
     if folder.canonicalize().is_ok_and(|f| real.parent() == Some(f.as_path())) {
         return Ok(folder.join(name));
     }
     let path = free_name(dir, &name.to_string_lossy())?;
-    fs::copy(&real, &path).context("Không chép được tệp đính kèm")?;
+    fs::copy(&real, &path).context(tr!("Could not copy the attachment", "Không chép được tệp đính kèm"))?;
     Ok(path)
 }
 

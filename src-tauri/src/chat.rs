@@ -5,7 +5,8 @@ use crate::logic::{chat_outcome, is_processing, model_alias, permission_mode};
 use crate::state::{self, App, emit, lock};
 use anyhow::{Context, Result, anyhow, bail};
 use recap_claude::{Answer, Control, Event, Request, Turn};
-use recap_core::model::{ChatMessage, ChatMode, ChatModel, ChatStep, StepStatus};
+use recap_core::model::{ChatMessage, ChatMode, ChatModel, ChatStep, Settings, StepStatus};
+use recap_lang::{Lang, tr, trf};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -57,22 +58,25 @@ fn file_name(path: &Path) -> String {
 pub fn send(app: &AppHandle, id: &str, text: String, options: Options) -> Result<()> {
     let state = state::get(app);
     if text.trim().is_empty() && options.attachments.is_empty() {
-        bail!("Tin nhắn đang trống.");
+        bail!(tr!("The message is empty.", "Tin nhắn đang trống."));
     }
-    if is_processing(state.store.get(id).context("Không đọc được buổi họp")?.status) {
-        bail!("Hãy đợi biên bản viết xong rồi hỏi Claude.");
+    let meeting = state.store.get(id).context(tr!("Could not read this meeting", "Không đọc được buổi họp"))?;
+    if is_processing(meeting.status) {
+        bail!(tr!("Wait until the recap is written, then ask Claude.", "Hãy đợi biên bản viết xong rồi hỏi Claude."));
     }
     let dir = state.store.dir(id)?;
     let cancel = state.claim(id)?;
     let prepared = (|| {
         let attached: Vec<PathBuf> =
             options.attachments.iter().map(|path| files::stage(&dir, path)).collect::<Result<_>>()?;
-        let mut settings = state.store.settings();
-        (settings.chat_model, settings.chat_mode) = (options.model, options.mode);
-        state.store.save_settings(&settings).context("Không lưu được cài đặt")?;
+        let choices = |s: &mut Settings| (s.chat_model, s.chat_mode) = (options.model, options.mode);
+        // Not remembering the choice must not hold up the question.
+        if let Err(e) = state.store.update_settings(choices) {
+            report("remember the chat options", e);
+        }
         let mut asked = message("user", text.clone());
         asked.attachments = attached.iter().map(|p| file_name(p)).collect();
-        state.store.append_chat(id, &asked).context("Không lưu được tin nhắn")?;
+        state.store.append_chat(id, &asked).context(tr!("Could not save the message", "Không lưu được tin nhắn"))?;
         anyhow::Ok(asked.attachments)
     })();
     let attached = match prepared {
@@ -84,7 +88,7 @@ pub fn send(app: &AppHandle, id: &str, text: String, options: Options) -> Result
     };
     let mut prompt = text;
     if !attached.is_empty() {
-        prompt += "\n\nTệp đính kèm (đường dẫn trong thư mục buổi họp):";
+        prompt += tr!("\n\nAttached files (paths in the meeting folder):", "\n\nTệp đính kèm (đường dẫn trong thư mục buổi họp):");
         for name in &attached {
             prompt += &format!("\n- attachments/{name}");
         }
@@ -98,16 +102,16 @@ pub fn send(app: &AppHandle, id: &str, text: String, options: Options) -> Result
     let (model, mode) = (model_alias(options.model), permission_mode(options.mode));
     thread::spawn(move || {
         let turn = Turn { text: &prompt, model, mode };
-        run(&app, &id, &dir, &turn, &control, &answers);
+        run(&app, &id, &dir, Lang::from_locale(&meeting.language), &turn, &control, &answers);
     });
     Ok(())
 }
 
-fn run(app: &AppHandle, id: &str, dir: &Path, turn: &Turn, control: &Control, answers: &Receiver<(String, Answer)>) {
+fn run(app: &AppHandle, id: &str, dir: &Path, language: Lang, turn: &Turn, control: &Control, answers: &Receiver<(String, Answer)>) {
     let state = state::get(app);
     let recap = std::fs::read(dir.join("recap.md")).ok();
     let before = files::snapshot(dir);
-    let result = recap_claude::chat(dir, turn, control, answers, &mut |event| on_event(app, &state, id, event));
+    let result = recap_claude::chat(dir, language, turn, control, answers, &mut |event| on_event(app, &state, id, event));
 
     let live = lock(&state.live).remove(id);
     let (requests, mut steps, mut text) = live.map(|l| (l.requests, l.steps, l.text)).unwrap_or_default();
@@ -134,7 +138,7 @@ fn run(app: &AppHandle, id: &str, dir: &Path, turn: &Turn, control: &Control, an
         let mut reply = message("assistant", text);
         (reply.steps, reply.files) = (steps, files);
         if let Err(e) = state.store.append_chat(id, &reply) {
-            error = Some(format!("Không lưu được câu trả lời: {e:#}"));
+            error = Some(trf!("Could not save the answer: {e:#}", "Không lưu được câu trả lời: {e:#}"));
         }
     }
     let rewritten = std::fs::read(dir.join("recap.md")).ok().is_some_and(|now| recap.as_ref() != Some(&now));
@@ -192,7 +196,7 @@ fn on_event(app: &AppHandle, state: &App, id: &str, event: Event) {
 
 pub fn answer(state: &App, id: &str, request_id: &str, reply: Reply) -> Result<()> {
     let chats = lock(&state.live);
-    let gone = || anyhow!("Yêu cầu này không còn chờ trả lời.");
+    let gone = || anyhow!(tr!("This request is no longer waiting for an answer.", "Yêu cầu này không còn chờ trả lời."));
     let live = chats.get(id).ok_or_else(gone)?;
     let request = live.requests.iter().find(|r| r.id() == request_id).ok_or_else(gone)?;
     let answer = match (request, reply) {
@@ -202,7 +206,7 @@ pub fn answer(state: &App, id: &str, request_id: &str, reply: Reply) -> Result<(
             Decision::Deny => Answer::Deny,
         },
         (Request::Question { .. }, Reply::Question { answers }) => Answer::Questions(answers),
-        _ => bail!("Câu trả lời không khớp với yêu cầu."),
+        _ => bail!(tr!("That answer does not fit the request.", "Câu trả lời không khớp với yêu cầu.")),
     };
     live.answers.send((request_id.to_string(), answer)).map_err(|_| gone())
 }

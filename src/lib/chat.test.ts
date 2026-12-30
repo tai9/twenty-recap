@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setLanguage } from "../strings";
 import { baseName, formatBytes, joinStream, putStep, showHidden } from "./chat";
+
+afterEach(() => setLanguage("en"));
 
 describe("joinStream", () => {
   it("does not repeat words that are in both the snapshot and the stream", () => {
@@ -20,8 +23,10 @@ it("formats names and sizes", () => {
   expect(baseName("/Users/an/a b.xlsx")).toBe("a b.xlsx");
   expect(baseName("C:\\Users\\an\\a.pdf")).toBe("a.pdf");
   expect(formatBytes(640)).toBe("640 B");
+  expect(formatBytes(8640)).toBe("8.6 KB");
+  expect(formatBytes(2_500_000)).toBe("2.5 MB");
+  setLanguage("vi");
   expect(formatBytes(8640)).toBe("8,6 KB");
-  expect(formatBytes(2_500_000)).toBe("2,5 MB");
 });
 
 it("spells out characters that hide or reorder a command", () => {

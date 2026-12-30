@@ -10,12 +10,12 @@ struct DisplayInfo: Encodable {
     /// Core Graphics lists the displays even without the screen recording permission.
     static func all() throws -> [DisplayInfo] {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16), count: UInt32 = 0
-        guard CGGetActiveDisplayList(16, &ids, &count) == .success, count > 0 else { throw Failure("Không tìm thấy màn hình nào.") }
+        guard CGGetActiveDisplayList(16, &ids, &count) == .success, count > 0 else { throw Failure(tr("No screen was found.", "Không tìm thấy màn hình nào.")) }
         let key = NSDeviceDescriptionKey("NSScreenNumber")
         return ids.prefix(Int(count)).enumerated().map { index, id in
             let screen = NSScreen.screens.first { ($0.deviceDescription[key] as? NSNumber)?.uint32Value == id }
             let mode = CGDisplayCopyDisplayMode(id)
-            return DisplayInfo(id: id, name: screen?.localizedName ?? "Màn hình \(index + 1)",
+            return DisplayInfo(id: id, name: screen?.localizedName ?? tr("Screen \(index + 1)", "Màn hình \(index + 1)"),
                                width: mode?.pixelWidth ?? CGDisplayPixelsWide(id), height: mode?.pixelHeight ?? CGDisplayPixelsHigh(id),
                                isMain: CGDisplayIsMain(id) != 0)
         }
@@ -26,13 +26,14 @@ struct DisplayInfo: Encodable {
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let session: Session
     private var stream: SCStream?
-    private let clock = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "recap.clock", qos: .userInitiated))
+    /// Made once the recording runs: releasing one that was never activated ends the process.
+    private var clock: DispatchSourceTimer?
     private var activity: NSObjectProtocol?
 
     init(display id: UInt32?, video: URL, shotsDir: URL, events: Events) throws {
         let id = id ?? CGMainDisplayID()
         guard let info = try DisplayInfo.all().first(where: { $0.id == id }) else {
-            throw Failure("Không tìm thấy màn hình đã chọn. Hãy chọn lại màn hình.")
+            throw Failure(tr("The selected screen was not found. Choose a screen again.", "Không tìm thấy màn hình đã chọn. Hãy chọn lại màn hình."))
         }
         let content: SCShareableContent
         do {
@@ -41,7 +42,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         } catch { throw Failure(Self.explain(error)) }
         guard let display = content.displays.first(where: { $0.displayID == id }) else {
-            throw Failure("Không ghi được màn hình đã chọn. Hãy chọn lại màn hình.")
+            throw Failure(tr("The selected screen cannot be recorded. Choose a screen again.", "Không ghi được màn hình đã chọn. Hãy chọn lại màn hình."))
         }
 
         let scale = min(1, 1920 / Double(info.width))
@@ -66,6 +67,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         // The system must not sleep or slow the app down in the middle of a meeting.
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled, .idleDisplaySleepDisabled], reason: "Recording a meeting")
+        let clock = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "recap.clock", qos: .userInitiated))
         clock.schedule(deadline: .now(), repeating: 0.1)
         clock.setEventHandler { [session] in
             // The time is read before queueing: audio that arrived earlier is then always handled first.
@@ -73,6 +75,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             session.queue.async { session.tick(at: now) }
         }
         clock.activate()
+        self.clock = clock
     }
 
     private func open(_ filter: SCContentFilter, _ width: Int, _ height: Int, mic: Bool) throws {
@@ -102,7 +105,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stop() throws -> Double {
         let end = hostTime()
-        clock.cancel()
+        clock?.cancel()
         // Fails when the system already ended the stream; the file still has to be closed.
         if let stream { let _: Bool? = try? wait(seconds: 3) { done in stream.stopCapture { done($0 == nil, $0) } } }
         defer { if let activity { ProcessInfo.processInfo.endActivity(activity) } }
@@ -139,17 +142,18 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         if let failure = error as? Failure { return failure.localizedDescription }
         let error = error as NSError
         guard error.domain == SCStreamErrorDomain, let code = SCStreamError.Code(rawValue: error.code) else {
-            return "Không ghi được màn hình: \(error.localizedDescription)"
+            return tr("Could not record the screen: \(error.localizedDescription)", "Không ghi được màn hình: \(error.localizedDescription)")
         }
         switch code {
         case .userDeclined:
-            return "Chưa có quyền ghi màn hình. Mở Cài đặt hệ thống > Quyền riêng tư & Bảo mật > Ghi màn hình, bật cho Twenty Recap rồi mở lại app."
-        case .userStopped: return "Việc ghi màn hình đã bị dừng từ thanh menu của macOS."
-        case .systemStoppedStream: return "macOS đã dừng việc ghi màn hình."
-        case .noDisplayList, .noCaptureSource: return "Màn hình đang ghi đã bị ngắt kết nối."
-        case .failedToStartAudioCapture: return "Không thu được âm thanh của máy."
-        case .failedToStartMicrophoneCapture: return "Không thu được micro."
-        default: return "Việc ghi màn hình bị dừng: \(error.localizedDescription)"
+            return tr("Screen recording is not allowed yet. Open System Settings > Privacy & Security > Screen & System Audio Recording, turn on Twenty Recap, then reopen the app.",
+                      "Chưa có quyền ghi màn hình. Mở Cài đặt hệ thống > Quyền riêng tư & Bảo mật > Ghi màn hình, bật cho Twenty Recap rồi mở lại app.")
+        case .userStopped: return tr("Screen recording was stopped from the macOS menu bar.", "Việc ghi màn hình đã bị dừng từ thanh menu của macOS.")
+        case .systemStoppedStream: return tr("macOS stopped the screen recording.", "macOS đã dừng việc ghi màn hình.")
+        case .noDisplayList, .noCaptureSource: return tr("The screen being recorded was disconnected.", "Màn hình đang ghi đã bị ngắt kết nối.")
+        case .failedToStartAudioCapture: return tr("Could not capture the computer's sound.", "Không thu được âm thanh của máy.")
+        case .failedToStartMicrophoneCapture: return tr("Could not capture the microphone.", "Không thu được micro.")
+        default: return tr("Screen recording stopped: \(error.localizedDescription)", "Việc ghi màn hình bị dừng: \(error.localizedDescription)")
         }
     }
 }
@@ -159,8 +163,8 @@ func wait<T>(seconds: Double, _ call: (@escaping (T?, Error?) -> Void) -> Void) 
     let done = DispatchSemaphore(value: 0)
     var answer: (T?, Error?) = (nil, nil)
     call { answer = ($0, $1); done.signal() }
-    guard done.wait(timeout: .now() + seconds) == .success else { throw Failure("macOS không phản hồi khi ghi màn hình. Hãy thử lại.") }
+    guard done.wait(timeout: .now() + seconds) == .success else { throw Failure(tr("macOS did not respond to the screen recording request. Try again.", "macOS không phản hồi khi ghi màn hình. Hãy thử lại.")) }
     if let error = answer.1 { throw error }
-    guard let value = answer.0 else { throw Failure("macOS không phản hồi khi ghi màn hình. Hãy thử lại.") }
+    guard let value = answer.0 else { throw Failure(tr("macOS did not respond to the screen recording request. Try again.", "macOS không phản hồi khi ghi màn hình. Hãy thử lại.")) }
     return value
 }

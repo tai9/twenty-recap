@@ -2,7 +2,7 @@
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 
 [workspace.dependencies]
@@ -24,12 +24,14 @@ tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-single-instance = "2"
 trash = "5"
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy", "zip"] }
 base64 = "0.22"
 dunce = "1"
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
+recap-lang = { path = "crates/lang" }
 recap-core = { path = "crates/core" }
 recap-claude = { path = "crates/claude" }
 recap-capture = { path = "crates/capture" }
@@ -45,6 +47,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 
 # The disk is small and speech recognition is far too slow unoptimized.
 [profile.dev]

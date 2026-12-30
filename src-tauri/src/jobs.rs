@@ -1,12 +1,14 @@
 //! Background work after a recording: finishing the transcript, and Claude runs (recap and chat).
 use crate::applog::report;
 use crate::export;
-use crate::logic::{is_processing, recap_outcome};
+use crate::logic::{is_processing, recap_language, recap_outcome};
 use crate::state::{self, emit, lock};
 use anyhow::{Context, Result, bail};
 use recap_claude::Cancel;
 use recap_core::asr::Transcriber;
+use recap_core::languages;
 use recap_core::model::MeetingStatus;
+use recap_lang::tr;
 use serde_json::json;
 use std::thread;
 use tauri::AppHandle;
@@ -55,10 +57,10 @@ fn finish_transcript(app: &AppHandle, id: &str, transcriber: Option<Transcriber>
     let state = state::get(app);
     // A failure here still leaves the sentences saved while recording.
     let finished = transcriber.map_or(Ok(()), Transcriber::finish);
-    state.store.finalize_transcript(id).context("Không lưu được lời thoại")?;
+    state.store.finalize_transcript(id).context(tr!("Could not save the transcript", "Không lưu được lời thoại"))?;
     let has_text = !state.store.detail(id, false)?.segments.is_empty();
     match finished {
-        Err(e) if !has_text => Err(e.context("Không chép được lời")),
+        Err(e) if !has_text => Err(e.context(tr!("Could not transcribe this meeting", "Không chép được lời"))),
         Err(e) => {
             report("transcriber finish", e);
             Ok(true)
@@ -92,12 +94,12 @@ fn begin_recap(app: &AppHandle, id: &str) -> Result<Option<Cancel>> {
 /// Writes the recap again from the transcript. Returns once it has started.
 pub fn run_recap(app: &AppHandle, id: &str) -> Result<()> {
     let state = state::get(app);
-    let detail = state.store.detail(id, false).context("Không đọc được buổi họp")?;
+    let detail = state.store.detail(id, false).context(tr!("Could not read this meeting", "Không đọc được buổi họp"))?;
     if is_processing(detail.meeting.status) && detail.meeting.status != MeetingStatus::Recapping {
-        bail!("Buổi họp này đang được ghi hoặc chép lời.");
+        bail!(tr!("This meeting is still being recorded or transcribed.", "Buổi họp này đang được ghi hoặc chép lời."));
     }
     if detail.segments.is_empty() {
-        bail!("Buổi họp này chưa có lời thoại.");
+        bail!(tr!("This meeting has no transcript yet.", "Buổi họp này chưa có lời thoại."));
     }
     if let Some(cancel) = begin_recap(app, id)? {
         let (app, id) = (app.clone(), id.to_string());
@@ -123,7 +125,9 @@ fn run_claimed_recap(app: &AppHandle, id: &str, cancel: &Cancel) {
     let dir = state.store.dir(id);
     let had_recap = dir.as_ref().is_ok_and(|d| d.join("recap.md").is_file());
     let result = dir.and_then(|dir| {
-        recap_claude::recap(&dir, &glossary, cancel, &mut |text| delta(app, id, text))?;
+        let language = languages::find(&state.store.get(id)?.language)?;
+        let (nearest, other) = recap_language(language);
+        recap_claude::recap(&dir, nearest, other.as_deref(), &glossary, cancel, &mut |text| delta(app, id, text))?;
         Ok(dir)
     });
     let stopped = state.finish(app, id);
@@ -142,6 +146,6 @@ fn run_claimed_recap(app: &AppHandle, id: &str, cancel: &Cancel) {
     if let Err(e) = saved {
         report("save recap result", e);
     }
-    let stop_note = (stopped && result.is_err()).then_some("Đã dừng theo yêu cầu");
+    let stop_note = (stopped && result.is_err()).then_some(tr!("Stopped, as you asked", "Đã dừng theo yêu cầu"));
     done(app, id, error.as_deref().or(stop_note));
 }

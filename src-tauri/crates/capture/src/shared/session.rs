@@ -4,6 +4,7 @@
 use super::{picture::Picture, shots, shots::Shots, timeline::*};
 use crate::{Event, Track};
 use anyhow::{Result, anyhow};
+use recap_lang::trf;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -172,7 +173,7 @@ impl<M: Movie> Session<M> {
         if let Err(e) = result && !self.broken {
             self.broken = true;
             (self.log)(format!("movie: {e:#}"));
-            self.interrupt(format!("Không ghi tiếp được video nên đã dừng: {e:#}"), now);
+            self.interrupt(trf!("Recording stopped because the video could not be written: {e:#}", "Không ghi tiếp được video nên đã dừng: {e:#}"), now);
         }
     }
 
@@ -210,7 +211,7 @@ impl<M: Movie> Session<M> {
             Err(e) => {
                 (self.log)(format!("closing the movie: {e:#}"));
                 // An earlier failure was already reported.
-                if self.broken { Ok(end) } else { Err(anyhow!("Không đóng được file video: {e:#}")) }
+                if self.broken { Ok(end) } else { Err(anyhow!(trf!("Could not close the video file: {e:#}", "Không đóng được file video: {e:#}"))) }
             }
             Ok(()) => Ok(end),
         }

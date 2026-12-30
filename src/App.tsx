@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { api, type AppStatus } from "./api";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { api, type AppStatus, type LanguageCode } from "./api";
 import { Icon } from "./components/Icon";
 import { Button, ErrorNote } from "./components/ui";
 import { IdleStage } from "./features/home/IdleStage";
@@ -9,13 +9,18 @@ import { LiveTranscript } from "./features/recording/LiveTranscript";
 import { RecordingStage } from "./features/recording/RecordingStage";
 import { useRecording } from "./features/recording/useRecording";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
+import { UpdateNotice } from "./features/update/UpdateNotice";
 import { errorText } from "./lib/errors";
 import { useApiEvent, useWindowFocus } from "./lib/hooks";
-import { t } from "./strings";
+import { htmlLang, nativeName, useLanguages } from "./lib/languages";
+import { currentLanguage, onLanguageChange, t } from "./strings";
 
 type Route = { name: "home" } | { name: "settings" } | { name: "meeting"; id: string; notice?: string };
 
 export function App() {
+  // Every screen is below this component, so all of them switch together.
+  const language = useSyncExternalStore(onLanguageChange, currentLanguage);
+  const { languages } = useLanguages();
   const [route, setRoute] = useState<Route>({ name: "home" });
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -38,7 +43,8 @@ export function App() {
       setStatusError(errorText(e));
     }
   }, [attach]);
-  useEffect(() => void refresh(), [refresh]);
+  // Again in a new language: the backend names some of the screens.
+  useEffect(() => void refresh(), [refresh, language]);
   useWindowFocus(() => void refresh());
   useApiEvent("claude:setup", ({ phase }) => {
     if (phase !== "done") return;
@@ -50,7 +56,7 @@ export function App() {
   const home = () => setRoute({ name: "home" });
   const active = recording.meeting;
 
-  const record = (displayId: number | null, button: HTMLElement) => {
+  const record = (displayId: number | null, language: LanguageCode, button: HTMLElement) => {
     const rect = button.getBoundingClientRect();
     const stage = button.closest("[data-stage]")?.getBoundingClientRect();
     setFlood({
@@ -58,7 +64,7 @@ export function App() {
       "--flood-x": `${rect.left + rect.width / 2 - (stage?.left ?? 0)}px`,
       "--flood-y": `${rect.top + rect.height / 2 - (stage?.top ?? 0)}px`,
     } as CSSProperties);
-    void recording.start(displayId);
+    void recording.start(displayId, language);
   };
   const stop = async () => {
     const meeting = await recording.stop();
@@ -80,7 +86,7 @@ export function App() {
               {active ? (
                 <RecordingStage recording={recording} meetingId={active.id} hasMic={status?.mic !== "denied" && status?.mic !== "undetermined"} claudeReady={status?.claude === "ready"} onStop={() => void stop()} />
               ) : (
-                <IdleStage status={status} statusError={statusError} refresh={refresh} starting={recording.phase === "starting"} error={recording.error} onRecord={record} />
+                <IdleStage status={status} statusError={statusError} refresh={refresh} starting={recording.phase === "starting"} error={recording.error} onRecord={record} onError={setToast} />
               )}
             </div>
           </div>
@@ -88,10 +94,14 @@ export function App() {
         <section className="flex min-h-0 flex-col bg-side">
           <header data-tauri-drag-region className="flex h-(--titlebar-h) shrink-0 items-center justify-between pr-3 pl-6">
             <h2 data-tauri-drag-region className="font-semibold">{active ? t.recording.transcript : t.home.meetings}</h2>
+            {active && <p title={t.meetingLanguage.label} className="pr-3 text-ink-2"><span className="sr-only">{t.meetingLanguage.label}: </span><bdi lang={htmlLang(active.language)}>{nativeName(languages, active.language)}</bdi></p>}
             {!active && <Button look="bare" disabled={recording.phase !== "idle"} onClick={() => setRoute({ name: "settings" })}><Icon name="settings" size={16} />{t.home.settings}</Button>}
           </header>
-          {active ? <LiveTranscript segments={recording.segments} /> : (
-            <div className="scroll flex-1 px-6 pt-3 pb-6"><MeetingList onOpen={(id) => recording.phase === "idle" && setRoute({ name: "meeting", id })} /></div>
+          {active ? <LiveTranscript segments={recording.segments} language={active.language} /> : (
+            <>
+              <div className="scroll min-h-0 flex-1 px-6 pt-3 pb-6"><MeetingList onOpen={(id) => recording.phase === "idle" && setRoute({ name: "meeting", id })} /></div>
+              <UpdateNotice />
+            </>
           )}
         </section>
       </main>

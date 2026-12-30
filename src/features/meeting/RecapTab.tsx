@@ -5,6 +5,7 @@ import { Bars } from "../../components/Icon";
 import { Markdown } from "../../components/Markdown";
 import { Button, ErrorNote, Message } from "../../components/ui";
 import { connectView } from "../../lib/claude";
+import { htmlLang } from "../../lib/languages";
 import { dropTitle } from "../../lib/recap";
 import { CHANGED_CLASS } from "../../lib/remark";
 import { t } from "../../strings";
@@ -50,7 +51,7 @@ export function RecapTab({ detail, state, claude, onRun, onCancel, onTranscript,
           </button>
         </p>
       )}
-      {recap && <Markdown text={dropTitle(recap, detail.title)} shots={detail.shots} before={state.before} onJump={onJump} />}
+      {recap && <Markdown lang={htmlLang(detail.language)} text={dropTitle(recap, detail.title)} shots={detail.shots} before={state.before} onJump={onJump} />}
     </div>
   );
 }
@@ -62,7 +63,7 @@ function Working({ title, body, progress, children }: { title: string; body: str
       <p className="mt-1 text-ink-2">{body}</p>
       {progress && (
         // Anchored to the bottom: the newest words stay in view.
-        <div className="mt-4 flex max-h-24 flex-col justify-end overflow-hidden"><p className="whitespace-pre-wrap">{progress}</p></div>
+        <div className="mt-4 flex max-h-24 flex-col justify-end overflow-hidden"><p dir="auto" className="whitespace-pre-wrap">{progress}</p></div>
       )}
       {children && <div className="mt-4 flex gap-2">{children}</div>}
     </div>

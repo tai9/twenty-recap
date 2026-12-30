@@ -2,6 +2,7 @@
 //! out and are answered on stdin while it stays open.
 use crate::cli::{self, Process, RunError, Stream};
 use crate::{Answer, Control, Event, Question, Request, Step, StepStatus, Turn};
+use recap_lang::{tr, trf};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Write;
@@ -35,17 +36,17 @@ fn label(tool: &str) -> String {
         return format!("{server}: {}", name.join(" "));
     }
     match tool {
-        "Bash" | "PowerShell" => "Chạy lệnh",
-        "Write" => "Tạo file",
-        "Edit" | "NotebookEdit" => "Sửa file",
-        "Read" => "Đọc file",
-        "Glob" | "Grep" => "Tìm trong file",
-        "WebSearch" => "Tìm trên web",
-        "WebFetch" => "Đọc trang web",
-        "Skill" => "Dùng skill",
-        "Task" | "Agent" => "Giao việc cho trợ lý phụ",
-        "ToolSearch" => "Tìm công cụ",
-        "AskUserQuestion" => "Hỏi bạn",
+        "Bash" | "PowerShell" => tr!("Run a command", "Chạy lệnh"),
+        "Write" => tr!("Create file", "Tạo file"),
+        "Edit" | "NotebookEdit" => tr!("Edit file", "Sửa file"),
+        "Read" => tr!("Read file", "Đọc file"),
+        "Glob" | "Grep" => tr!("Search in files", "Tìm trong file"),
+        "WebSearch" => tr!("Search the web", "Tìm trên web"),
+        "WebFetch" => tr!("Read a web page", "Đọc trang web"),
+        "Skill" => tr!("Use a skill", "Dùng skill"),
+        "Task" | "Agent" => tr!("Hand work to a helper", "Giao việc cho trợ lý phụ"),
+        "ToolSearch" => tr!("Find a tool", "Tìm công cụ"),
+        "AskUserQuestion" => tr!("Ask you", "Hỏi bạn"),
         other => other,
     }
     .to_string()
@@ -84,7 +85,8 @@ fn request_detail(tool: &str, input: &Value) -> String {
             others(&["file_path", "content"]),
             text_of(input, "content")
         ),
-        "Edit" => format!(
+        "Edit" => trf!(
+            "{}{}\n\nReplace:\n{}\n\nWith:\n{}",
             "{}{}\n\nThay:\n{}\n\nBằng:\n{}",
             text_of(input, "file_path"),
             others(&["file_path", "old_string", "new_string"]),
@@ -233,7 +235,7 @@ impl Session {
                     }
                 }
             }
-            Answer::Deny => respond(stdin, &id, json!({ "behavior": "deny", "message": "Người dùng từ chối." })),
+            Answer::Deny => respond(stdin, &id, json!({ "behavior": "deny", "message": tr!("The user declined.", "Người dùng từ chối.") })),
             Answer::Questions(answers) => {
                 input["answers"] = json!(answers);
                 allow(stdin, &id, &input);
@@ -321,7 +323,7 @@ mod tests {
     #[test]
     fn a_powershell_command_is_treated_like_a_bash_one() {
         let input = json!({ "command": "ls", "description": "list" });
-        assert_eq!(label("PowerShell"), "Chạy lệnh");
+        assert_eq!(label("PowerShell"), "Run a command");
         assert_eq!(summary("PowerShell", &input), "ls");
         assert_eq!(request_detail("PowerShell", &input), "ls");
         assert!(rule("PowerShell", &input).is_some());

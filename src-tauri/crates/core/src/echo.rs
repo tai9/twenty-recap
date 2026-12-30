@@ -19,7 +19,7 @@ pub fn remove_echo(mut segments: Vec<Segment>) -> Vec<Segment> {
 
 fn is_echo(me: &Segment, others: &[(&Segment, Vec<String>)]) -> bool {
     let mine = words(&me.text);
-    // Too short to judge by a share: "ok" or "dạ vâng" is often a real answer.
+    // Too short to judge by a share: "ok", "sounds good" or "dạ vâng" is often a real answer.
     if mine.len() <= 2 {
         return !mine.is_empty() && others.iter().any(|(o, w)| o.start < me.end && me.start < o.end && *w == mine);
     }
@@ -38,12 +38,50 @@ fn is_echo(me: &Segment, others: &[(&Segment, Vec<String>)]) -> bool {
     lcs(&mine, &theirs) as f64 >= MATCH * mine.len() as f64
 }
 
-/// Lowercase words without punctuation.
+/// Lowercase words without punctuation. A script without spaces between its words gives every `letters_per_word` letters in
+/// a row instead, each one letter on from the last.
 fn words(text: &str) -> Vec<String> {
-    text.split_whitespace()
-        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>())
-        .filter(|w| !w.is_empty())
-        .collect()
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut run: Vec<char> = Vec::new();
+    for c in text.chars() {
+        let spaceless = letters_per_word(c) > 0;
+        if (spaceless || c.is_whitespace()) && !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        if !c.is_alphanumeric() {
+            // Where the spaces and marks go in such a script is a matter of taste.
+            continue;
+        }
+        if !run.first().is_none_or(|&r| letters_per_word(r) == letters_per_word(c)) {
+            split_run(&mut run, &mut words);
+        }
+        if spaceless { run.push(c) } else { word.extend(c.to_lowercase()) }
+    }
+    split_run(&mut run, &mut words);
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+fn split_run(run: &mut Vec<char>, words: &mut Vec<String>) {
+    if let Some(&first) = run.first() {
+        let n = letters_per_word(first).min(run.len());
+        words.extend(run.windows(n).map(|w| w.iter().collect::<String>()));
+        run.clear();
+    }
+}
+
+/// About how many letters make a word, in a script that puts no spaces between words. 0: a script that does.
+pub(crate) fn letters_per_word(c: char) -> usize {
+    match c {
+        // Chinese characters and kana.
+        '\u{3005}'..='\u{30FF}' | '\u{3400}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}' => 2,
+        // Thai, Lao, Burmese, Khmer.
+        '\u{0E00}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}' => 3,
+        _ => 0,
+    }
 }
 
 /// Length of the longest common subsequence.
@@ -79,6 +117,47 @@ mod tests {
             seg(Others, 10.0, 13.0, "Chiều nay, mình deploy bản mới lên server."),
         ];
         assert_eq!(texts(v), ["Chiều nay, mình deploy bản mới lên server."]);
+    }
+
+    #[test]
+    fn english_works_the_same_way() {
+        let v = vec![
+            seg(Others, 10.0, 13.0, "We don't ship the new build until Friday."),
+            seg(Me, 10.3, 13.2, "we don't ship the new bill until Friday"),
+            seg(Me, 13.5, 15.0, "I'll tell the customer today."),
+            seg(Others, 15.2, 16.0, "Sounds good."),
+            seg(Me, 17.0, 17.6, "Sounds good."),
+        ];
+        assert_eq!(texts(v), ["We don't ship the new build until Friday.", "I'll tell the customer today.", "Sounds good.", "Sounds good."]);
+    }
+
+    #[test]
+    fn scripts_without_spaces_are_compared_a_few_letters_at_a_time() {
+        assert_eq!(words("我们用 Supabase，好。"), ["我们", "们用", "supabase", "好"]);
+        assert_eq!(words("ได้ครับ"), ["ไดค", "ดคร", "ครั", "รับ"]);
+        assert_eq!(words("Don't stop"), ["dont", "stop"]);
+        // Said by others; my microphone's version of it; something of my own at the same time.
+        let cases = [
+            ("今天下午我们会在发布之前检查付款流程。", "今天下午我们会在发布前检查付款流程", "我还没有看完客户的报告。"),
+            ("今日の午後、リリースの前に支払いを確認します。", "今日の午後リリース前に支払いを確認します", "私はまだ報告書を読んでいません。"),
+            ("บ่ายนี้เราจะตรวจสอบการชำระเงินก่อนเปิดตัว", "บ่ายนี้เราจะตรวจสอบ การชำระเงินก่อนเปิดตัว", "ผมยังอ่านรายงานของลูกค้าไม่จบครับ"),
+        ];
+        for (theirs, echo, mine) in cases {
+            let v = vec![seg(Others, 10.0, 14.0, theirs), seg(Me, 10.3, 14.2, echo), seg(Me, 10.5, 14.0, mine)];
+            assert_eq!(texts(v), [theirs, mine]);
+        }
+    }
+
+    #[test]
+    fn right_to_left_and_accented_scripts_work_like_english() {
+        for (theirs, echo, mine) in [
+            ("سنراجع نظام الدفع قبل الإصدار، بعد الظهر.", "سنراجع نظام الدفع قبل الإصدار بعد الظهر", "لم أقرأ تقرير العميل حتى الآن."),
+            ("हम आज दोपहर भुगतान की जाँच करेंगे।", "हम आज दोपहर भुगतान की जांच करेंगे", "मैंने ग्राहक की रिपोर्ट नहीं पढ़ी है।"),
+            ("오늘 오후에 출시 전에 결제를 확인하겠습니다.", "오늘 오후에 출시 전에 결제를 확인하겠습니다", "저는 고객 보고서를 아직 못 읽었어요."),
+        ] {
+            let v = vec![seg(Others, 10.0, 14.0, theirs), seg(Me, 10.3, 14.2, echo), seg(Me, 10.5, 14.0, mine)];
+            assert_eq!(texts(v), [theirs, mine]);
+        }
     }
 
     #[test]

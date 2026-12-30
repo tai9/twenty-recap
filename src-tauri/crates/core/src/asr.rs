@@ -1,13 +1,13 @@
 //! Live transcription of the two audio tracks with tinyasr's full-context pass.
+use crate::echo::letters_per_word;
+use crate::languages::{Language, ModelFolders};
 use crate::model::{Segment, Speaker};
 use anyhow::{Result, anyhow};
-use std::path::Path;
+use recap_lang::{tr, trf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use tinyasr::{DEFAULT_BEAM, Models, Transcription, Word};
-
-const LANG: &str = "vi";
 
 /// Two recognizer threads (mic = Me, system audio = Others) fed while recording.
 pub struct Transcriber {
@@ -23,14 +23,22 @@ struct Track {
 type OnSegment = Arc<dyn Fn(Segment) + Send + Sync>;
 
 impl Transcriber {
-    /// Loads `vi.tzf` and `silero_vad.onnx` from `models_dir`. `on_segment` is called from a worker thread with each
-    /// finished sentence. `glossary` holds terms, one per line or comma separated.
-    pub fn start(models_dir: &Path, glossary: &str, on_segment: impl Fn(Segment) + Send + Sync + 'static) -> Result<Self> {
-        let failed = |e: String| anyhow!("Không tải được mô hình nhận dạng giọng nói ở {}: {e}", models_dir.display());
-        let models = Models::load_file(models_dir.join("vi.tzf"), models_dir.join("silero_vad.onnx"))
+    /// Loads the model of `language`, which has to be on this computer. `on_segment` is called from a worker thread with each finished
+    /// sentence. `glossary` holds terms, one per line or comma separated.
+    pub fn start(
+        folders: &ModelFolders,
+        language: &Language,
+        glossary: &str,
+        on_segment: impl Fn(Segment) + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let (file, code) = (folders.require(language)?, language.model_code);
+        let failed = |e: String| {
+            anyhow!(trf!("Could not load the speech model {}: {e}", "Không tải được mô hình nhận dạng giọng nói {}: {e}", file.display()))
+        };
+        let models = Models::load_file(&file, folders.vad())
             .map_err(|e| failed(e.to_string()))?;
-        // Fail here, not in a worker, if this model cannot recognize Vietnamese.
-        Transcription::new(&models, LANG, DEFAULT_BEAM).map_err(failed)?;
+        // Fail here, not in a worker, if this model cannot recognize the language.
+        Transcription::new(&models, code, DEFAULT_BEAM).map_err(failed)?;
         let models = Arc::new(models);
         let terms = Arc::new(terms(glossary));
         let on_segment: OnSegment = Arc::new(on_segment);
@@ -39,7 +47,7 @@ impl Transcriber {
             let (models, terms, on_segment) = (models.clone(), terms.clone(), on_segment.clone());
             let worker = std::thread::Builder::new()
                 .name(format!("asr-{speaker:?}"))
-                .spawn(move || recognize(&models, &terms, speaker, rx, &*on_segment))?;
+                .spawn(move || recognize(&models, code, &terms, speaker, rx, &*on_segment))?;
             Ok(Track { audio, worker })
         };
         Ok(Transcriber { me: track(Speaker::Me)?, others: track(Speaker::Others)? })
@@ -61,14 +69,14 @@ impl Transcriber {
         let workers = [self.me, self.others].map(|t| t.worker);
         let results = workers.map(JoinHandle::join);
         if results.iter().any(|r| r.is_err()) {
-            return Err(anyhow!("Nhận dạng giọng nói bị lỗi giữa chừng; transcript có thể thiếu đoạn cuối."));
+            return Err(anyhow!(tr!("Speech recognition failed partway. The end of the transcript may be missing.", "Nhận dạng giọng nói bị lỗi giữa chừng; transcript có thể thiếu đoạn cuối.")));
         }
         Ok(())
     }
 }
 
-fn recognize(models: &Models, terms: &[String], speaker: Speaker, audio: Receiver<Vec<f32>>, on_segment: &dyn Fn(Segment)) {
-    let Ok(mut t) = Transcription::new(models, LANG, DEFAULT_BEAM) else { return };
+fn recognize(models: &Models, code: &str, terms: &[String], speaker: Speaker, audio: Receiver<Vec<f32>>, on_segment: &dyn Fn(Segment)) {
+    let Ok(mut t) = Transcription::new(models, code, DEFAULT_BEAM) else { return };
     let phrases: Vec<&str> = terms.iter().map(String::as_str).collect();
     t.set_context_phrases(&phrases, 0.0); // 0: the library's default score
     let report = |t: &mut Transcription| {
@@ -102,6 +110,16 @@ fn segment(speaker: Speaker, words: &[Word]) -> Option<Segment> {
         }
         text.push_str(&w.text);
     }
+    // Some models end every piece with a Latin full stop, also in Chinese and Japanese and after their own.
+    if let Some(body) = text.strip_suffix('.')
+        && let Some(last) = body.chars().last()
+        && (letters_per_word(last) == 2 || ['。', '？', '！'].contains(&last))
+    {
+        text = body.to_string();
+        if letters_per_word(last) == 2 {
+            text.push('。');
+        }
+    }
     Some(Segment { start: first.start.into(), end: last.end.into(), speaker, text })
 }
 
@@ -115,6 +133,9 @@ mod tests {
         let s = segment(Speaker::Me, &[word("Deploy", 1.0, false), word("lên", 1.5, false), word(".", 2.0, true)]).unwrap();
         assert_eq!((s.text.as_str(), s.start, s.end), ("Deploy lên.", 1.0, 2.5));
         assert_eq!(segment(Speaker::Me, &[]), None);
+        for (heard, text) in [("送ります。.", "送ります。"), ("送ります.", "送ります。"), ("行吗？", "行吗？"), ("v2.", "v2."), ("ศุกร์.", "ศุกร์.")] {
+            assert_eq!(segment(Speaker::Me, &[word(heard, 0.0, false)]).unwrap().text, text);
+        }
         assert_eq!(terms("Tauri, Supabase\n\n Twenty Recap ;"), ["Tauri", "Supabase", "Twenty Recap"]);
     }
 }

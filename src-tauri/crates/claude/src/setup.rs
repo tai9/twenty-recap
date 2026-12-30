@@ -1,6 +1,7 @@
 //! Installs Claude Code and signs in, for someone who never opens a terminal.
 use crate::Cancel;
 use crate::cli::{self, Running};
+use recap_lang::tr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
@@ -103,7 +104,7 @@ fn start(mut command: Command, group: bool, tree: bool) -> Result<(Running, Opti
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| failed("Không chạy được trình cài đặt trên máy này.", format!("spawn: {e}")))?;
+        .map_err(|e| failed(tr!("Could not run the installer on this computer.", "Không chạy được trình cài đặt trên máy này."), format!("spawn: {e}")))?;
     let mut child = Running::new(child, group, tree);
     let (send, output) = mpsc::channel();
     let stdout = child.child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>);
@@ -159,7 +160,7 @@ fn follow(
             Some((at, code)) if closed || at.elapsed() > Duration::from_secs(2) => {
                 return Ok((code, String::from_utf8_lossy(&printed).into_owned()));
             }
-            _ if started.elapsed() > timeout => return Err(failed("Hết thời gian chờ. Hãy thử lại.", "timeout")),
+            _ if started.elapsed() > timeout => return Err(failed(tr!("This took too long. Try again.", "Hết thời gian chờ. Hãy thử lại."), "timeout")),
             _ if closed => std::thread::sleep(Duration::from_millis(50)),
             _ => {}
         }
@@ -172,7 +173,7 @@ fn install(tools: &Tools, cancel: &Cancel) -> Result<PathBuf, SetupError> {
     let (code, printed) = follow(&mut child, &output, cancel, tools.install_timeout, &mut |_| {})?;
     // Whatever it said, what counts is whether a CLI that runs is there now.
     (tools.find)().filter(|bin| cli::runs(bin, &tools.cwd)).ok_or_else(|| {
-        let message = explain(&printed, "Cài Claude chưa xong. Hãy thử lại, hoặc xem mục \"Cách khác\".");
+        let message = explain(&printed, tr!("Claude was not fully installed. Try again, or see \"Set it up yourself\".", "Cài Claude chưa xong. Hãy thử lại, hoặc xem mục \"Cách khác\"."));
         failed(message, format!("install: exit code {}", code.map_or("none".into(), |c| c.to_string())))
     })
 }
@@ -202,7 +203,7 @@ fn sign_in(
     };
     let outcome = follow(&mut child, &output, cancel, tools.login_timeout, &mut look);
     let (_, printed) = outcome.map_err(|e| match e {
-        SetupError::Failed { .. } => failed("Hết thời gian đăng nhập. Hãy thử lại.", "login timeout"),
+        SetupError::Failed { .. } => failed(tr!("Signing in took too long. Try again.", "Hết thời gian đăng nhập. Hãy thử lại."), "login timeout"),
         cancelled => cancelled,
     })?;
     // The CLI's word is checked: it can exit without having signed in.
@@ -212,9 +213,9 @@ fn sign_in(
     // Its output holds the sign-in address, so none of it is logged.
     let lower = printed.to_lowercase();
     if lower.contains("full code") || lower.contains("invalid code") {
-        return Err(failed("Mã chưa đúng. Hãy thử lại, rồi chép toàn bộ mã trên trang web.", "login: wrong code"));
+        return Err(failed(tr!("That code is not right. Try again, and copy the whole code from the web page.", "Mã chưa đúng. Hãy thử lại, rồi chép toàn bộ mã trên trang web."), "login: wrong code"));
     }
-    Err(failed(explain(&printed, "Đăng nhập chưa xong. Hãy thử lại."), "login: not signed in"))
+    Err(failed(explain(&printed, tr!("Signing in did not finish. Try again.", "Đăng nhập chưa xong. Hãy thử lại.")), "login: not signed in"))
 }
 
 /// The sign-in page in what the CLI printed, once its line is complete.
@@ -231,16 +232,16 @@ fn explain(output: &str, otherwise: &str) -> String {
     let lower = output.to_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
     let message = if has(&["no space left", "not enough space", "disk full"]) {
-        "Ổ đĩa đã đầy. Xoá bớt file rồi thử lại."
+        tr!("The disk is full. Delete some files, then try again.", "Ổ đĩa đã đầy. Xoá bớt file rồi thử lại.")
     } else if has(&["unavailable in region", "not available in your region", "unsupported_country", "<!doctype", "<html"]) {
-        "Không tải được Claude. Có thể Claude chưa hỗ trợ khu vực của bạn, hoặc mạng đang chặn trang claude.ai."
+        tr!("Could not download Claude. It may not be available in your region yet, or your network is blocking claude.ai.", "Không tải được Claude. Có thể Claude chưa hỗ trợ khu vực của bạn, hoặc mạng đang chặn trang claude.ai.")
     } else if has(&[
         "could not resolve", "couldn't resolve", "could not be resolved", "failed to connect", "unable to connect",
         "enotfound", "econn", "etimedout", "eai_again", "network", "timed out", "ssl", "tls",
     ]) {
-        "Không kết nối được tới Claude. Kiểm tra mạng rồi thử lại."
+        tr!("Could not connect to Claude. Check your internet connection, then try again.", "Không kết nối được tới Claude. Kiểm tra mạng rồi thử lại.")
     } else if has(&["download failed", "failed to download", "failed to get", "checksum"]) {
-        "Không tải được Claude. Kiểm tra mạng rồi thử lại."
+        tr!("Could not download Claude. Check your internet connection, then try again.", "Không tải được Claude. Kiểm tra mạng rồi thử lại.")
     } else {
         otherwise
     };
@@ -266,14 +267,14 @@ mod tests {
 
     #[test]
     fn failures_are_told_in_plain_words() {
-        let said = |output: &str| explain(output, "Cài chưa xong.");
-        assert!(said("curl: (6) Could not resolve host: claude.ai").contains("mạng"));
-        assert!(said("irm : The remote name could not be resolved").contains("mạng"));
-        assert!(said("App unavailable in region").contains("khu vực"));
-        assert!(said("bash: line 1: syntax error near unexpected token `<'\n<!DOCTYPE html>").contains("khu vực"));
-        assert!(said("Checksum verification failed").contains("tải"));
-        assert!(said("write error: No space left on device").contains("Ổ đĩa"));
-        assert_eq!(said("boom"), "Cài chưa xong.");
+        let said = |output: &str| explain(output, "Not done.");
+        assert!(said("curl: (6) Could not resolve host: claude.ai").contains("Could not connect"));
+        assert!(said("irm : The remote name could not be resolved").contains("Could not connect"));
+        assert!(said("App unavailable in region").contains("region"));
+        assert!(said("bash: line 1: syntax error near unexpected token `<'\n<!DOCTYPE html>").contains("region"));
+        assert!(said("Checksum verification failed").contains("Could not download"));
+        assert!(said("write error: No space left on device").contains("disk is full"));
+        assert_eq!(said("boom"), "Not done.");
     }
 
     #[cfg(unix)]

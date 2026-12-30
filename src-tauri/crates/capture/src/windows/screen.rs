@@ -3,6 +3,7 @@ use super::{Com, Shared, displays, explain};
 use crate::shared::picture::{Picture, fit};
 use crate::shared::session::{FRAMES_PER_SECOND, Latest, Message};
 use anyhow::{Context, Result, bail};
+use recap_lang::{tr, trf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, sync_channel};
@@ -29,7 +30,7 @@ const PERIOD: Duration = Duration::from_millis((1000.0 / FRAMES_PER_SECOND) as u
 /// (a driver restart, a resolution change) before the recording ends.
 pub fn run(display: Option<u32>, shared: &Shared, latest: &Latest, inbox: &Sender<Message>, ready: Sender<Result<(usize, usize)>>) {
     let opened = Com::new().and_then(|com| {
-        let monitor = displays::find(display).context("Không tìm thấy màn hình đã chọn. Hãy chọn lại màn hình.")?;
+        let monitor = displays::find(display).context(tr!("The selected screen was not found. Choose a screen again.", "Không tìm thấy màn hình đã chọn. Hãy chọn lại màn hình."))?;
         let screen = Screen::open(&monitor, shared)?;
         Ok((com, monitor.id, screen))
     });
@@ -48,7 +49,7 @@ pub fn run(display: Option<u32>, shared: &Shared, latest: &Latest, inbox: &Sende
     while !shared.stopped() {
         let result = match &mut screen {
             Some(open) => open.follow(size, latest, id),
-            None => displays::find(Some(id)).context("Màn hình đang ghi đã bị ngắt kết nối.").and_then(|monitor| {
+            None => displays::find(Some(id)).context(tr!("The screen being recorded was disconnected.", "Màn hình đang ghi đã bị ngắt kết nối.")).and_then(|monitor| {
                 let open = Screen::open(&monitor, shared)?;
                 // It could go on for the whole meeting.
                 reopened += 1;
@@ -104,9 +105,9 @@ struct Screen {
 
 impl Screen {
     fn open(monitor: &displays::Monitor, shared: &Shared) -> Result<Screen> {
-        let fail = |step: &'static str| move |e| explain(&format!("Không ghi được màn hình ({step})"), e);
+        let fail = |step: &'static str| move |e| explain(&trf!("Could not record the screen ({step})", "Không ghi được màn hình ({step})"), e);
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
-            bail!("Bản Windows này không ghi được màn hình. Cần Windows 10 2004 trở lên.");
+            bail!(tr!("This version of Windows cannot record the screen. Windows 10 2004 or later is required.", "Bản Windows này không ghi được màn hình. Cần Windows 10 2004 trở lên."));
         }
         let (mut device, mut context) = (None, None);
         let create = |kind, device: &mut Option<ID3D11Device>, context: &mut Option<ID3D11DeviceContext>| unsafe {
@@ -116,36 +117,36 @@ impl Screen {
             shared.log.line(format!("no graphics card, using software: {e}"));
             create(D3D_DRIVER_TYPE_WARP, &mut device, &mut context).map_err(fail("Direct3D"))?;
         }
-        let (device, context) = device.zip(context).context("Không ghi được màn hình (Direct3D)")?;
+        let (device, context) = device.zip(context).context(tr!("Could not record the screen (Direct3D)", "Không ghi được màn hình (Direct3D)"))?;
         let dxgi: IDXGIDevice = device.cast().map_err(fail("DXGI"))?;
         let winrt_device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }.and_then(|d| d.cast()).map_err(fail("DXGI"))?;
 
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(fail("interop"))?;
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor.handle) }.map_err(fail("màn hình"))?;
-        let size = item.Size().map_err(fail("kích thước"))?;
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor.handle) }.map_err(fail(tr!("display", "màn hình")))?;
+        let size = item.Size().map_err(fail(tr!("size", "kích thước")))?;
         if size.Width < 2 || size.Height < 2 {
-            bail!("Không ghi được màn hình (kích thước {}x{}).", size.Width, size.Height);
+            bail!(trf!("Could not record the screen (size {}x{}).", "Không ghi được màn hình (kích thước {}x{}).", size.Width, size.Height));
         }
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt_device, FORMAT, BUFFERS, size).map_err(fail("bộ đệm"))?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt_device, FORMAT, BUFFERS, size).map_err(fail(tr!("buffer", "bộ đệm")))?;
         // Windows calls these on its own threads. They only leave a note; all the work happens on this thread.
         let (note, arrived) = sync_channel(1);
         pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
             let _ = note.try_send(());
             Ok(())
         }))
-        .map_err(fail("sự kiện"))?;
+        .map_err(fail(tr!("events", "sự kiện")))?;
         let closed = Arc::new(AtomicBool::new(false));
         let flag = closed.clone();
         item.Closed(&TypedEventHandler::new(move |_, _| {
             flag.store(true, Ordering::SeqCst);
             Ok(())
         }))
-        .map_err(fail("sự kiện"))?;
-        let session = pool.CreateCaptureSession(&item).map_err(fail("phiên ghi"))?;
+        .map_err(fail(tr!("events", "sự kiện")))?;
+        let session = pool.CreateCaptureSession(&item).map_err(fail(tr!("session", "phiên ghi")))?;
         // Neither exists on every Windows version, and the recording works without them.
         if let Err(e) = session.SetIsCursorCaptureEnabled(true) { shared.log.line(format!("cursor: {e}")) }
         if let Err(e) = hide_border(&session) { shared.log.line(format!("yellow border stays: {e}")) }
-        session.StartCapture().map_err(fail("bắt đầu"))?;
+        session.StartCapture().map_err(fail(tr!("start", "bắt đầu")))?;
         shared.log.line(format!("screen: {}x{}", size.Width, size.Height));
         let long_ago = Instant::now().checked_sub(PERIOD).unwrap_or_else(Instant::now);
         Ok(Screen {
@@ -160,19 +161,19 @@ impl Screen {
         // full, and the last change before a still screen would be lost.
         match self.arrived.recv_timeout(PERIOD.saturating_sub(self.converted.elapsed()).max(Duration::from_millis(5))) {
             Ok(()) | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => bail!("Windows đã dừng việc ghi màn hình."),
+            Err(RecvTimeoutError::Disconnected) => bail!(tr!("Windows stopped the screen recording.", "Windows đã dừng việc ghi màn hình.")),
         }
         // An error here means that there is none.
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             if let Some(old) = self.held.replace(frame) { let _ = old.Close(); }
         }
         if self.closed.load(Ordering::SeqCst) {
-            bail!("Màn hình đang ghi đã bị ngắt kết nối.");
+            bail!(tr!("The screen being recorded was disconnected.", "Màn hình đang ghi đã bị ngắt kết nối."));
         }
         if self.looked.elapsed() > Duration::from_secs(1) {
             self.looked = Instant::now();
             // Windows does not always report a disconnected screen.
-            displays::find(Some(id)).context("Màn hình đang ghi đã bị ngắt kết nối.")?;
+            displays::find(Some(id)).context(tr!("The screen being recorded was disconnected.", "Màn hình đang ghi đã bị ngắt kết nối."))?;
         }
         if self.converted.elapsed() < PERIOD {
             return Ok(false);
@@ -183,7 +184,7 @@ impl Screen {
             return Ok(false);
         };
         self.converted = Instant::now();
-        let fail = |e| explain("Không đọc được hình từ màn hình", e);
+        let fail = |e| explain(tr!("Could not read the picture from the screen", "Không đọc được hình từ màn hình"), e);
         let content = frame.ContentSize().map_err(fail)?;
         let picture = self.read(&frame, content, target);
         let _ = frame.Close();
@@ -197,7 +198,7 @@ impl Screen {
     }
 
     fn read(&mut self, frame: &Direct3D11CaptureFrame, content: SizeInt32, target: (usize, usize)) -> Result<Picture> {
-        let fail = |e| explain("Không đọc được hình từ màn hình", e);
+        let fail = |e| explain(tr!("Could not read the picture from the screen", "Không đọc được hình từ màn hình"), e);
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface().and_then(|s| s.cast()).map_err(fail)?;
         let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(fail)?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
@@ -212,7 +213,7 @@ impl Screen {
             unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut copy)) }.map_err(fail)?;
             self.readable = copy.map(|c| (c, width, height));
         }
-        let (copy, ..) = self.readable.as_ref().context("Không đọc được hình từ màn hình")?;
+        let (copy, ..) = self.readable.as_ref().context(tr!("Could not read the picture from the screen", "Không đọc được hình từ màn hình"))?;
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe {
             self.context.CopyResource(copy, &texture);

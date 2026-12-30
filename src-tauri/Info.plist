@@ -2,9 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>vi</string>
+  </array>
+  <!-- The Vietnamese texts are in macos/vi.lproj/InfoPlist.strings. -->
   <key>NSMicrophoneUsageDescription</key>
-  <string>Twenty Recap dùng micro để ghi lại lời bạn nói trong cuộc họp và chép thành văn bản ngay trên máy.</string>
+  <string>Twenty Recap uses the microphone to record what you say in the meeting and transcribe it on this Mac.</string>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>Twenty Recap ghi màn hình và âm thanh cuộc họp để lưu video, chụp nội dung được chia sẻ và viết biên bản.</string>
+  <string>Twenty Recap records the meeting's screen and sound to save a video, capture what is shared and write the recap.</string>
 </dict>
 </plist>

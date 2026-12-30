@@ -1,9 +1,11 @@
 //! One folder per meeting: meeting.json, segments.jsonl (appended live), segments.raw.jsonl (as heard,
 //! before echo removal), transcript.md, recap.md, chat.json, shots/HH-MM-SS.jpg, video.mp4. settings.json sits next to the `meetings` folder.
 use crate::echo::remove_echo;
+use crate::languages::Language;
 use crate::model::*;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
+use recap_lang::{Lang, tr, trf};
 use serde::Serialize;
 use std::fs;
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -17,7 +19,7 @@ const MAX_LINE: f64 = 45.0;
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
-    /// Serializes changes to segments.jsonl and chat.json between the clones.
+    /// Serializes changes to segments.jsonl, chat.json and settings.json between the clones.
     lock: Arc<Mutex<()>>,
 }
 
@@ -29,31 +31,37 @@ impl Store {
 
     pub fn dir(&self, id: &str) -> Result<PathBuf> {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-            bail!("Mã cuộc họp không hợp lệ: {id:?}");
+            bail!(trf!("Not a valid meeting id: {id:?}", "Mã cuộc họp không hợp lệ: {id:?}"));
         }
         Ok(self.root.join("meetings").join(id))
     }
 
-    pub fn create(&self) -> Result<Meeting> {
+    pub fn create(&self, language: &Language) -> Result<Meeting> {
         let now = Local::now();
         let stamp = now.format("%Y-%m-%d_%H-%M-%S").to_string();
         let mut id = stamp.clone();
         let mut n = 1;
         while let Err(e) = fs::create_dir(self.dir(&id)?) {
             if e.kind() != ErrorKind::AlreadyExists {
-                return Err(e).context("Không tạo được thư mục cuộc họp");
+                return Err(e).context(tr!("Could not create the meeting's folder", "Không tạo được thư mục cuộc họp"));
             }
             n += 1;
             id = format!("{stamp}_{n}");
         }
+        // recap-claude names its sessions the same way.
+        let title = match Lang::from_locale(language.code) {
+            Lang::En => "Meeting %b %-d, %H:%M",
+            Lang::Vi => "Cuộc họp %d/%m, %H:%M",
+        };
         let m = Meeting {
             id,
-            title: now.format("Cuộc họp %d/%m, %H:%M").to_string(),
+            title: now.format(title).to_string(),
             started_at: now.to_rfc3339(),
             duration_sec: 0.0,
             status: MeetingStatus::Recording,
             error: None,
             has_video: false,
+            language: language.code.into(),
         };
         self.save(&m)?;
         Ok(m)
@@ -70,8 +78,8 @@ impl Store {
 
     pub fn get(&self, id: &str) -> Result<Meeting> {
         let dir = self.dir(id)?;
-        let bytes = fs::read(dir.join("meeting.json")).with_context(|| format!("Không đọc được cuộc họp {id}"))?;
-        let mut m: Meeting = serde_json::from_slice(&bytes).with_context(|| format!("meeting.json của {id} bị hỏng"))?;
+        let bytes = fs::read(dir.join("meeting.json")).with_context(|| trf!("Could not read the meeting {id}", "Không đọc được cuộc họp {id}"))?;
+        let mut m: Meeting = serde_json::from_slice(&bytes).with_context(|| trf!("The meeting.json of {id} is damaged", "meeting.json của {id} bị hỏng"))?;
         m.id = id.to_string();
         m.has_video = dir.join("video.mp4").is_file();
         Ok(m)
@@ -131,13 +139,14 @@ impl Store {
     /// Removes echoes, rewrites segments.jsonl and writes transcript.md.
     pub fn finalize_transcript(&self, id: &str) -> Result<()> {
         let dir = self.dir(id)?;
+        let language = self.get(id)?.language;
         let _guard = self.guard();
         let raw = dir.join("segments.raw.jsonl");
         if !raw.exists() {
             match fs::read(dir.join("segments.jsonl")) {
                 Ok(bytes) => write_atomic(&raw, &bytes)?,
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(e).context("Không đọc được transcript"),
+                Err(e) => return Err(e).context(tr!("Could not read the transcript", "Không đọc được transcript")),
             }
         }
         let segments = remove_echo(read_segments(&dir)?);
@@ -147,7 +156,7 @@ impl Store {
             jsonl.push(b'\n');
         }
         write_atomic(&dir.join("segments.jsonl"), &jsonl)?;
-        write_atomic(&dir.join("transcript.md"), markdown(&segments).as_bytes())
+        write_atomic(&dir.join("transcript.md"), markdown(&segments, Lang::from_locale(&language)).as_bytes())
     }
 
     pub fn append_chat(&self, id: &str, m: &ChatMessage) -> Result<()> {
@@ -165,12 +174,32 @@ impl Store {
         (!title.is_empty()).then(|| title.to_string())
     }
 
+    /// For looking something up. What is saved again has to come from `read_settings`.
     pub fn settings(&self) -> Settings {
         self.read_settings().unwrap_or_default()
     }
 
-    pub fn save_settings(&self, s: &Settings) -> Result<()> {
-        write_json(&self.root.join("settings.json"), s)
+    /// Changes some settings and leaves the others as they are on disk. Returns them all. Fails when they cannot be
+    /// read, rather than replacing them with the defaults.
+    pub fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<Settings> {
+        let _guard = self.guard();
+        let mut settings = self.read_settings()?;
+        change(&mut settings);
+        write_json(&self.root.join("settings.json"), &settings)?;
+        Ok(settings)
+    }
+
+    /// Starts over when settings.json is damaged, and keeps it as settings.json.bad. Does nothing when it can be read.
+    pub fn reset_settings(&self) -> Result<()> {
+        let _guard = self.guard();
+        let path = self.root.join("settings.json");
+        // Only a file that was read and makes no sense is given up on.
+        if self.read_settings().is_ok() || serde_json::from_slice::<Settings>(&fs::read(&path)?).is_ok() {
+            return Ok(());
+        }
+        fs::copy(&path, path.with_extension("json.bad"))?;
+        // How long to keep videos is no longer known: none is deleted until the user chooses again.
+        write_json(&path, &Settings { video_retention_days: 0, ..Default::default() })
     }
 
     /// Deletes videos older than the retention setting.
@@ -191,20 +220,31 @@ impl Store {
     }
 
     /// After a crash: meetings left in Recording/Transcribing get their transcript finalized; anything unfinished
-    /// becomes RecapFailed with an explanation in Vietnamese. Returns the changed meetings.
+    /// becomes RecapFailed with an explanation. Returns the changed meetings.
     pub fn recover(&self) -> Result<Vec<Meeting>> {
         let mut changed = Vec::new();
         for mut m in self.list()? {
             let mut error = match m.status {
                 MeetingStatus::Recording | MeetingStatus::Transcribing => {
-                    "Ứng dụng bị gián đoạn khi đang ghi. Phần transcript đã có vẫn được giữ; bấm tạo lại recap.".to_string()
+                    tr!(
+                        "The app was interrupted while recording. The transcript up to that point is saved, so you can still write the recap.",
+                        "Ứng dụng bị gián đoạn khi đang ghi. Phần transcript đã có vẫn được giữ; bấm tạo lại recap."
+                    )
+                    .to_string()
                 }
-                MeetingStatus::Recapping => "Việc viết recap bị gián đoạn. Transcript vẫn còn; bấm tạo lại recap.".to_string(),
+                MeetingStatus::Recapping => tr!(
+                    "The recap was interrupted. The transcript is still here, so you can write the recap again.",
+                    "Việc viết recap bị gián đoạn. Transcript vẫn còn; bấm tạo lại recap."
+                )
+                .to_string(),
                 MeetingStatus::Ready | MeetingStatus::RecapFailed => continue,
             };
             if m.status != MeetingStatus::Recapping {
                 if let Err(e) = self.finalize_transcript(&m.id) {
-                    error = format!("Ứng dụng bị gián đoạn và chưa hoàn tất được transcript: {e}");
+                    error = trf!(
+                        "The app was interrupted and the transcript could not be finished: {e}",
+                        "Ứng dụng bị gián đoạn và chưa hoàn tất được transcript: {e}"
+                    );
                 }
                 let end = read_segments(&self.dir(&m.id)?).unwrap_or_default().iter().fold(0.0, |a, s| s.end.max(a));
                 m.duration_sec = m.duration_sec.max(end);
@@ -219,9 +259,9 @@ impl Store {
         Ok(changed)
     }
 
-    fn read_settings(&self) -> Result<Settings> {
+    pub fn read_settings(&self) -> Result<Settings> {
         match fs::read(self.root.join("settings.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("settings.json bị hỏng"),
+            Ok(bytes) => serde_json::from_slice(&bytes).context(tr!("settings.json is damaged", "settings.json bị hỏng")),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(Settings::default()),
             Err(e) => Err(e.into()),
         }
@@ -241,13 +281,13 @@ fn read_segments(dir: &Path) -> Result<Vec<Segment>> {
     match fs::read(dir.join("segments.jsonl")) {
         Ok(bytes) => Ok(bytes.split(|&b| b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e).context("Không đọc được transcript"),
+        Err(e) => Err(e).context(tr!("Could not read the transcript", "Không đọc được transcript")),
     }
 }
 
 fn read_chat(dir: &Path) -> Result<Vec<ChatMessage>> {
     match fs::read(dir.join("chat.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("chat.json bị hỏng"),
+        Ok(bytes) => serde_json::from_slice(&bytes).context(tr!("chat.json is damaged", "chat.json bị hỏng")),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e.into()),
     }
@@ -260,13 +300,17 @@ fn shot_time(name: &str) -> Option<f64> {
     Some(f64::from(h) * 3600.0 + f64::from(m) * 60.0 + f64::from(s))
 }
 
-/// One line per turn: consecutive sentences of a speaker are joined under the first one's time, for up to `MAX_LINE`.
-fn markdown(segments: &[Segment]) -> String {
+/// One line per turn, with the speaker named in Vietnamese or English: consecutive sentences of a speaker are joined under
+/// the first one's time, for up to `MAX_LINE`.
+fn markdown(segments: &[Segment], language: Lang) -> String {
     let mut out = String::new();
     let mut line: Option<(Speaker, f64)> = None;
     for s in segments {
         if line.is_some_and(|(who, from)| who == s.speaker && s.start - from <= MAX_LINE) {
-            out.push(' ');
+            // Chinese and Japanese have no space after a full stop.
+            if !out.ends_with(['。', '？', '！']) {
+                out.push(' ');
+            }
         } else {
             if line.is_some() {
                 out.push('\n');
@@ -277,9 +321,11 @@ fn markdown(segments: &[Segment]) -> String {
                 0 => format!("{:02}:{:02}", t / 60, t % 60),
                 h => format!("{h}:{:02}:{:02}", t / 60 % 60, t % 60),
             };
-            let who = match s.speaker {
-                Speaker::Me => "Tôi",
-                Speaker::Others => "Người khác",
+            let who = match (s.speaker, language) {
+                (Speaker::Me, Lang::En) => "Me",
+                (Speaker::Me, Lang::Vi) => "Tôi",
+                (Speaker::Others, Lang::En) => "Others",
+                (Speaker::Others, Lang::Vi) => "Người khác",
             };
             out += &format!("[{time}] {who}: ");
         }
@@ -321,7 +367,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    written.with_context(|| format!("Không ghi được {}", path.display()))
+    written.with_context(|| trf!("Could not write {}", "Không ghi được {}", path.display()))
 }
 
 #[cfg(test)]
@@ -343,6 +389,10 @@ mod tests {
     }
     fn seg(speaker: Speaker, start: f64, text: &str) -> Segment {
         Segment { start, end: start + 2.0, speaker, text: text.into() }
+    }
+
+    fn speech(code: &str) -> &'static Language {
+        crate::languages::find(code).unwrap()
     }
 
     #[test]
@@ -387,8 +437,8 @@ mod tests {
     #[test]
     fn creates_and_lists_newest_first_skipping_broken_folders() {
         let (t, s) = store("list");
-        let mut a = s.create().unwrap();
-        let b = s.create().unwrap();
+        let mut a = s.create(speech("vi")).unwrap();
+        let b = s.create(speech("vi")).unwrap();
         assert_ne!(a.id, b.id);
         assert!(a.title.starts_with("Cuộc họp ") && a.title.contains(", "), "{}", a.title);
         assert_eq!(a.status, MeetingStatus::Recording);
@@ -403,7 +453,7 @@ mod tests {
     #[test]
     fn writes_transcript_with_timestamps_and_merged_speakers() {
         let (_t, s) = store("md");
-        let id = s.create().unwrap().id;
+        let id = s.create(speech("vi")).unwrap().id;
         for x in [
             seg(Speaker::Others, 3760.0, "Hẹn tuần sau."),
             seg(Speaker::Me, 900.0, "Cảm ơn mọi người."),
@@ -420,9 +470,122 @@ mod tests {
     }
 
     #[test]
+    fn an_english_meeting_is_named_and_transcribed_in_english() {
+        let (_t, s) = store("english");
+        let m = s.create(speech("en")).unwrap();
+        assert!(m.title.starts_with("Meeting ") && m.title.is_ascii() && m.title.contains(", "), "{}", m.title);
+        s.append_segment(&m.id, &seg(Speaker::Me, 1.0, "Hi all.")).unwrap();
+        s.append_segment(&m.id, &seg(Speaker::Others, 5.0, "Hello.")).unwrap();
+        s.finalize_transcript(&m.id).unwrap();
+        let md = fs::read_to_string(s.dir(&m.id).unwrap().join("transcript.md")).unwrap();
+        assert_eq!(md, "[00:01] Me: Hi all.\n[00:05] Others: Hello.\n");
+        assert_eq!(s.get(&m.id).unwrap().language, "en");
+    }
+
+    #[test]
+    fn a_meeting_in_any_other_language_has_the_english_words_around_it() {
+        let (t, s) = store("chinese");
+        let m = s.create(speech("zh-Hans")).unwrap();
+        assert!(m.title.starts_with("Meeting "), "{}", m.title);
+        for (at, text) in [(1.0, "大家好。"), (3.0, "我们开始吧。")] {
+            s.append_segment(&m.id, &seg(Speaker::Me, at, text)).unwrap();
+        }
+        s.finalize_transcript(&m.id).unwrap();
+        let md = fs::read_to_string(s.dir(&m.id).unwrap().join("transcript.md")).unwrap();
+        assert_eq!(md, "[00:01] Me: 大家好。我们开始吧。\n");
+        // One that a later version wrote is still listed and can be read.
+        let path = t.0.join("meetings").join(&m.id).join("meeting.json");
+        fs::write(&path, fs::read_to_string(&path).unwrap().replace("zh-Hans", "xx")).unwrap();
+        assert_eq!(s.list().unwrap()[0].language, "xx");
+        s.finalize_transcript(&m.id).unwrap();
+    }
+
+    #[test]
+    fn any_language_with_a_model_can_be_the_meetings_setting() {
+        let (t, s) = store("codes");
+        for (saved, read) in [("uz-Cyrl", Some("uz-Cyrl")), ("fr", Some("fr")), ("xx", None)] {
+            fs::write(t.0.join("settings.json"), format!(r#"{{"meetingLanguage":"{saved}"}}"#)).unwrap();
+            assert_eq!(s.settings().meeting_language.as_deref(), read);
+        }
+    }
+
+    #[test]
+    fn changing_one_setting_keeps_the_others() {
+        let (t, s) = store("settings");
+        s.update_settings(|x| x.meeting_language = Some("en".into())).unwrap();
+        s.update_settings(|x| x.ask_language = false).unwrap();
+        s.update_settings(|x| x.save_folder = Some("/x".into())).unwrap();
+        assert_eq!((s.settings().meeting_language.as_deref(), s.settings().save_folder.as_deref()), (Some("en"), Some("/x")));
+        assert!(!s.settings().ask_language);
+        let json = fs::read_to_string(t.0.join("settings.json")).unwrap();
+        assert!(json.contains(r#""meetingLanguage": "en""#) && json.contains(r#""language": null"#) && json.contains(r#""askLanguage": false"#), "{json}");
+    }
+
+    #[test]
+    fn settings_from_before_the_updater_still_load_and_look_for_updates() {
+        let (t, s) = store("settings-old");
+        fs::write(t.0.join("settings.json"), r#"{"glossary":"PO","videoRetentionDays":0,"askLanguage":false}"#).unwrap();
+        let old = s.read_settings().unwrap();
+        assert_eq!((old.glossary.as_str(), old.video_retention_days, old.ask_language, old.auto_update), ("PO", 0, false, true));
+        s.update_settings(|x| x.auto_update = false).unwrap();
+        assert!(!s.read_settings().unwrap().auto_update);
+        assert!(fs::read_to_string(t.0.join("settings.json")).unwrap().contains(r#""autoUpdate": false"#));
+    }
+
+    #[test]
+    fn unreadable_settings_are_never_replaced_by_a_change() {
+        let (t, s) = store("settings-damaged");
+        let path = t.0.join("settings.json");
+        fs::write(&path, r#"{"glossary":"Tauri","videoRetentionDays":0"#).unwrap();
+        assert!(s.update_settings(|x| x.meeting_language = Some("en".into())).is_err());
+        assert!(s.read_settings().is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"glossary":"Tauri","videoRetentionDays":0"#);
+        // Not a file at all: reading fails for another reason than what is in it.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(s.update_settings(|x| x.ask_language = false).is_err());
+        assert!(s.reset_settings().is_err());
+        assert!(path.is_dir() && !t.0.join("settings.json.bad").exists());
+    }
+
+    #[test]
+    fn starting_over_keeps_the_damaged_file_and_every_video() {
+        let (t, s) = store("settings-reset");
+        let mut old = s.create(speech("en")).unwrap();
+        old.started_at = "2020-01-01T10:00:00+07:00".into();
+        old.status = MeetingStatus::Ready;
+        s.save(&old).unwrap();
+        let video = s.dir(&old.id).unwrap().join("video.mp4");
+        fs::write(&video, "").unwrap();
+        fs::write(t.0.join("settings.json"), "{").unwrap();
+        s.reset_settings().unwrap();
+        assert_eq!(fs::read_to_string(t.0.join("settings.json.bad")).unwrap(), "{");
+        s.update_settings(|x| x.glossary = "Tauri".into()).unwrap();
+        s.prune_videos().unwrap();
+        assert!(video.exists());
+        // Nothing to give up on now.
+        s.reset_settings().unwrap();
+        assert_eq!(s.settings().glossary, "Tauri");
+        assert_eq!(fs::read_to_string(t.0.join("settings.json.bad")).unwrap(), "{");
+        s.update_settings(|x| x.video_retention_days = 14).unwrap();
+        s.prune_videos().unwrap();
+        assert!(!video.exists());
+    }
+
+    #[test]
+    fn an_unknown_language_does_not_take_the_other_settings_with_it() {
+        let (t, s) = store("settings-unknown");
+        let json = r#"{"glossary":"Tauri","videoRetentionDays":0,"language":"fr","meetingLanguage":7,"askLanguage":false}"#;
+        fs::write(t.0.join("settings.json"), json).unwrap();
+        let read = s.read_settings().unwrap();
+        assert_eq!((read.glossary.as_str(), read.video_retention_days, read.ask_language), ("Tauri", 0, false));
+        assert_eq!((read.language, read.meeting_language), (None, None));
+    }
+
+    #[test]
     fn starts_a_new_line_when_one_speaker_goes_on_for_more_than_45_seconds() {
         let (_t, s) = store("long");
-        let id = s.create().unwrap().id;
+        let id = s.create(speech("vi")).unwrap().id;
         for (at, text) in [(10.0, "a"), (40.0, "b"), (55.0, "c"), (56.0, "d"), (90.0, "e"), (102.0, "f")] {
             s.append_segment(&id, &seg(Speaker::Others, at, text)).unwrap();
         }
@@ -434,7 +597,7 @@ mod tests {
     #[test]
     fn keeps_the_unfiltered_segments_once() {
         let (_t, s) = store("raw");
-        let id = s.create().unwrap().id;
+        let id = s.create(speech("vi")).unwrap().id;
         s.append_segment(&id, &seg(Speaker::Others, 1.0, "Chốt lịch phát hành nhé.")).unwrap();
         s.append_segment(&id, &seg(Speaker::Me, 1.2, "chốt lịch phát hành nhé")).unwrap();
         let dir = s.dir(&id).unwrap();
@@ -448,7 +611,7 @@ mod tests {
     #[test]
     fn survives_a_half_written_line() {
         let (_t, s) = store("jsonl");
-        let id = s.create().unwrap().id;
+        let id = s.create(speech("vi")).unwrap().id;
         s.append_segment(&id, &seg(Speaker::Me, 1.0, "một")).unwrap();
         let path = s.dir(&id).unwrap().join("segments.jsonl");
         let mut bytes = fs::read(&path).unwrap();
@@ -463,7 +626,7 @@ mod tests {
     #[test]
     fn detail_reads_shots_video_chat_and_recap_title() {
         let (_t, s) = store("detail");
-        let id = s.create().unwrap().id;
+        let id = s.create(speech("vi")).unwrap().id;
         let dir = s.dir(&id).unwrap();
         fs::create_dir_all(dir.join("shots")).unwrap();
         for f in ["01-02-03.jpg", "00-18-22.jpg", "note.txt"] {
@@ -486,7 +649,7 @@ mod tests {
         let (_t, s) = store("recover");
         let mut made = Vec::new();
         for status in [MeetingStatus::Recording, MeetingStatus::Transcribing, MeetingStatus::Recapping, MeetingStatus::Ready, MeetingStatus::RecapFailed] {
-            let mut m = s.create().unwrap();
+            let mut m = s.create(speech("vi")).unwrap();
             m.status = status;
             s.save(&m).unwrap();
             s.append_segment(&m.id, &seg(Speaker::Me, 40.0, "còn đây")).unwrap();
@@ -497,7 +660,7 @@ mod tests {
         for (i, id) in made[..3].iter().enumerate() {
             let m = s.get(id).unwrap();
             assert_eq!(m.status, MeetingStatus::RecapFailed);
-            assert!(m.error.unwrap().contains("bị gián đoạn"));
+            assert!(m.error.unwrap().contains("interrupted"));
             // The transcript of a meeting already at the recap stage is left alone.
             assert_eq!(s.dir(id).unwrap().join("transcript.md").exists(), i < 2);
         }
@@ -509,22 +672,22 @@ mod tests {
     fn prunes_only_old_videos_and_nothing_when_settings_are_unreadable() {
         let (t, s) = store("prune");
         assert_eq!(s.settings().video_retention_days, 14);
-        let mut old = s.create().unwrap();
+        let mut old = s.create(speech("vi")).unwrap();
         old.started_at = "2020-01-01T10:00:00+07:00".into();
         old.status = MeetingStatus::Ready;
         s.save(&old).unwrap();
-        let new = s.create().unwrap();
+        let new = s.create(speech("vi")).unwrap();
         let video = |id: &str| s.dir(id).unwrap().join("video.mp4");
         fs::write(video(&old.id), "").unwrap();
         fs::write(video(&new.id), "").unwrap();
         fs::write(t.0.join("settings.json"), "{").unwrap();
         assert!(s.prune_videos().is_err());
         assert!(video(&old.id).exists());
-        s.save_settings(&Settings { glossary: "Tauri".into(), video_retention_days: 0, ..Default::default() }).unwrap();
+        fs::remove_file(t.0.join("settings.json")).unwrap();
+        s.update_settings(|x| x.video_retention_days = 0).unwrap();
         s.prune_videos().unwrap();
         assert!(video(&old.id).exists());
-        s.save_settings(&Settings { glossary: "Tauri".into(), video_retention_days: 14, ..Default::default() }).unwrap();
-        assert_eq!(s.settings().glossary, "Tauri");
+        s.update_settings(|x| x.video_retention_days = 14).unwrap();
         s.prune_videos().unwrap();
         assert!(!video(&old.id).exists() && video(&new.id).exists());
     }
@@ -538,13 +701,29 @@ mod compatibility {
     fn data_written_before_the_full_chat_still_reads() {
         let root = std::env::temp_dir().join(format!("recap-core-old-{}", std::process::id()));
         let store = Store::open(&root).unwrap();
-        let id = store.create().unwrap().id;
+        let id = store.create(crate::languages::find("vi").unwrap()).unwrap().id;
         fs::write(store.dir(&id).unwrap().join("chat.json"), r#"[{"role":"assistant","text":"chào","at":""}]"#).unwrap();
         fs::write(root.join("settings.json"), r#"{"glossary":"x","videoRetentionDays":3}"#).unwrap();
         let chat = store.detail(&id, false).unwrap().chat;
         assert!(chat.len() == 1 && chat[0].steps.is_empty() && chat[0].files.is_empty() && chat[0].attachments.is_empty());
         let settings = store.settings();
         assert_eq!((settings.video_retention_days, settings.chat_model, settings.chat_mode), (3, ChatModel::Default, ChatMode::Edits));
+        assert_eq!((settings.language, settings.meeting_language, settings.ask_language), (None, None, true));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_meeting_from_before_there_were_languages_is_vietnamese() {
+        let root = std::env::temp_dir().join(format!("recap-core-old-meeting-{}", std::process::id()));
+        let store = Store::open(&root).unwrap();
+        let dir = store.dir("2026-12-29_21-33-05").unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let old = r#"{"id":"2026-12-29_21-33-05","title":"Cuộc họp 29/12, 21:33","startedAt":"2026-12-29T21:33:05+07:00","durationSec":3.0,"status":"ready","error":null,"hasVideo":false}"#;
+        fs::write(dir.join("meeting.json"), old).unwrap();
+        fs::write(dir.join("segments.jsonl"), "{\"start\":1.0,\"end\":2.0,\"speaker\":\"me\",\"text\":\"chào\"}\n").unwrap();
+        assert_eq!(store.get("2026-12-29_21-33-05").unwrap().language, "vi");
+        store.finalize_transcript("2026-12-29_21-33-05").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("transcript.md")).unwrap(), "[00:01] Tôi: chào\n");
         fs::remove_dir_all(root).unwrap();
     }
 }

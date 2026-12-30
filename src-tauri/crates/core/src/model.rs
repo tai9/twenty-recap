@@ -1,5 +1,7 @@
 //! Types shared with the UI. Keep in sync with src/api/types.ts.
-use serde::{Deserialize, Serialize};
+use crate::languages;
+use recap_lang::Lang;
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,6 +39,15 @@ pub struct Meeting {
     pub status: MeetingStatus,
     pub error: Option<String>,
     pub has_video: bool,
+    /// What is spoken in it, and what its recap is written in: a code of `languages::LANGUAGES`, or one that only a later
+    /// version of the app knows.
+    #[serde(default = "before_languages")]
+    pub language: String,
+}
+
+/// Meetings recorded before there was a choice are Vietnamese.
+fn before_languages() -> String {
+    "vi".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -127,6 +138,26 @@ pub struct Settings {
     pub chat_mode: ChatMode,
     /// Every recording is also copied here. None until the user picks a folder.
     pub save_folder: Option<String>,
+    /// The language of the UI. None follows the machine.
+    #[serde(deserialize_with = "known_language")]
+    pub language: Option<Lang>,
+    /// The language of the last recording. None until there is one.
+    #[serde(deserialize_with = "known_meeting_language")]
+    pub meeting_language: Option<String>,
+    /// Whether Record asks for the meeting's language each time.
+    pub ask_language: bool,
+    /// Whether the app looks for a new version by itself.
+    pub auto_update: bool,
+}
+
+/// A language this version does not know, such as one of a later version, counts as not chosen.
+fn known_language<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Lang>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(value)?).unwrap_or_default())
+}
+
+fn known_meeting_language<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    let code: Option<String> = serde_json::from_value(serde_json::Value::deserialize(value)?).unwrap_or_default();
+    Ok(code.filter(|code| languages::find(code).is_ok()))
 }
 
 impl Default for Settings {
@@ -137,6 +168,10 @@ impl Default for Settings {
             chat_model: ChatModel::default(),
             chat_mode: ChatMode::default(),
             save_folder: None,
+            language: None,
+            meeting_language: None,
+            ask_language: true,
+            auto_update: true,
         }
     }
 }

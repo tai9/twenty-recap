@@ -1,8 +1,10 @@
 //! Small rules of the shell that are worth testing on their own.
 use crate::applog::report;
 use anyhow::Context;
-use recap_core::model::{ChatMode, ChatModel, Meeting, MeetingStatus};
+use recap_core::languages::{BUNDLED, Language};
+use recap_core::model::{ChatMode, ChatModel, Meeting, MeetingStatus, Settings};
 use recap_core::store::Store;
+use recap_lang::{Lang, tr};
 use std::path::{Path, PathBuf};
 
 /// The videos of meetings that were cut short, which may need repair.
@@ -30,8 +32,9 @@ pub fn is_processing(status: MeetingStatus) -> bool {
 /// The folder holding the speech models: the bundled one, else the source tree's (debug builds only).
 pub fn models_dir(resource_dir: &Path, source_dir: Option<&Path>) -> PathBuf {
     let bundled = resource_dir.join("resources/models");
+    let complete = |dir: &Path| BUNDLED.iter().all(|file| dir.join(file).exists());
     match source_dir.map(|d| d.join("resources/models")) {
-        Some(source) if !bundled.join("vi.tzf").exists() && source.join("vi.tzf").exists() => source,
+        Some(source) if !complete(&bundled) && complete(&source) => source,
         _ => bundled,
     }
 }
@@ -43,7 +46,7 @@ pub fn recap_outcome(failure: Option<String>, stopped: bool, had_recap: bool) ->
         None => (MeetingStatus::Ready, None),
         // The previous recap is still in place.
         Some(_) if stopped && had_recap => (MeetingStatus::Ready, None),
-        Some(_) if stopped => (MeetingStatus::RecapFailed, Some("Đã dừng theo yêu cầu".into())),
+        Some(_) if stopped => (MeetingStatus::RecapFailed, Some(tr!("Stopped, as you asked", "Đã dừng theo yêu cầu").into())),
         Some(error) => (MeetingStatus::RecapFailed, Some(error)),
     }
 }
@@ -74,6 +77,18 @@ pub fn model_alias(model: ChatModel) -> Option<&'static str> {
     }
 }
 
+/// The language of the UI: the user's choice, else the machine's.
+pub fn ui_language(settings: &Settings) -> Lang {
+    settings.language.unwrap_or_else(Lang::system)
+}
+
+/// What a recap of a meeting in `language` is asked for in: one of the app's two languages, or the English prompt and the
+/// name of another.
+pub fn recap_language(language: &Language) -> (Lang, Option<String>) {
+    let other = (!["en", "vi"].contains(&language.code)).then(|| format!("{} ({})", language.name, language.native_name));
+    (Lang::from_locale(language.code), other)
+}
+
 /// Carries the conversation on in Claude Desktop, else starts a new session there.
 pub fn open_with_fallback(
     resume: impl FnOnce() -> anyhow::Result<()>,
@@ -81,7 +96,7 @@ pub fn open_with_fallback(
 ) -> anyhow::Result<()> {
     if let Err(e) = resume() {
         report("open the session in Claude Desktop", e);
-        link().context("Không mở được Claude Desktop. Hãy cài Claude Desktop rồi thử lại.")?;
+        link().context(tr!("Could not open Claude Desktop. Install Claude Desktop and try again.", "Không mở được Claude Desktop. Hãy cài Claude Desktop rồi thử lại."))?;
     }
     Ok(())
 }
@@ -89,18 +104,27 @@ pub fn open_with_fallback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use recap_core::languages::{LANGUAGES, find};
 
     #[test]
     fn only_recovered_meetings_with_a_video_are_repaired() {
         let root = std::env::temp_dir().join(format!("recap-repair-{}", std::process::id()));
         let store = Store::open(&root).unwrap();
-        let (with, without, untouched) = (store.create().unwrap(), store.create().unwrap(), store.create().unwrap());
+        let (with, without, untouched) = (store.create(&LANGUAGES[0]).unwrap(), store.create(&LANGUAGES[0]).unwrap(), store.create(&LANGUAGES[0]).unwrap());
         for meeting in [&with, &untouched] {
             std::fs::write(store.dir(&meeting.id).unwrap().join("video.mp4"), "x").unwrap();
         }
         let videos = cut_short_videos(&store, &[with.clone(), without]);
         assert_eq!(videos, [store.dir(&with.id).unwrap().join("video.mp4")]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_recap_is_in_the_meetings_language() {
+        let of = |code| recap_language(find(code).unwrap());
+        assert_eq!((of("en"), of("vi")), ((Lang::En, None), (Lang::Vi, None)));
+        assert_eq!(of("fr"), (Lang::En, Some("French (Français)".into())));
+        assert_eq!(of("zh-Hant").1.unwrap(), "Chinese (Traditional) (繁體中文)");
     }
 
     #[test]
@@ -129,11 +153,14 @@ mod tests {
         let root = std::env::temp_dir().join(format!("recap-models-{}", std::process::id()));
         let (bundle, source) = (root.join("bundle"), root.join("source"));
         std::fs::create_dir_all(source.join("resources/models")).unwrap();
-        std::fs::write(source.join("resources/models/vi.tzf"), b"x").unwrap();
+        BUNDLED.iter().for_each(|f| std::fs::write(source.join("resources/models").join(f), b"x").unwrap());
         assert_eq!(models_dir(&bundle, Some(&source)), source.join("resources/models"));
         assert_eq!(models_dir(&bundle, None), bundle.join("resources/models"));
         std::fs::create_dir_all(bundle.join("resources/models")).unwrap();
+        // One language alone is what an older build left behind.
         std::fs::write(bundle.join("resources/models/vi.tzf"), b"x").unwrap();
+        assert_eq!(models_dir(&bundle, Some(&source)), source.join("resources/models"));
+        BUNDLED.iter().for_each(|f| std::fs::write(bundle.join("resources/models").join(f), b"x").unwrap());
         assert_eq!(models_dir(&bundle, Some(&source)), bundle.join("resources/models"));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -143,7 +170,7 @@ mod tests {
         use MeetingStatus::*;
         let failure = || Some("Đã dừng".to_string());
         assert_eq!(recap_outcome(failure(), true, true), (Ready, None));
-        assert_eq!(recap_outcome(failure(), true, false), (RecapFailed, Some("Đã dừng theo yêu cầu".into())));
+        assert_eq!(recap_outcome(failure(), true, false), (RecapFailed, Some("Stopped, as you asked".into())));
     }
 
     #[test]
@@ -179,6 +206,14 @@ mod tests {
         open_with_fallback(|| anyhow::bail!("no session"), || { linked = true; Ok(()) }).unwrap();
         assert!(linked);
         let error = open_with_fallback(|| anyhow::bail!("x"), || anyhow::bail!("open exited 1")).unwrap_err();
-        assert!(format!("{error:#}").contains("Claude Desktop"), "{error:#}");
+        assert!(format!("{error:#}").contains("Install Claude Desktop"), "{error:#}");
+    }
+
+    #[test]
+    fn the_users_language_wins_over_the_machines() {
+        let settings = |language| Settings { language, ..Default::default() };
+        assert_eq!(ui_language(&settings(Some(Lang::Vi))), Lang::Vi);
+        assert_eq!(ui_language(&settings(Some(Lang::En))), Lang::En);
+        assert_eq!(ui_language(&settings(None)), Lang::system());
     }
 }

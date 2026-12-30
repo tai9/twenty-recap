@@ -1,6 +1,7 @@
 //! Rust side of swift/ABI.swift.
 use crate::{Display, Event, Kind, Options, Permission, Track};
 use anyhow::{Context, Result, anyhow};
+use recap_lang::{Lang, tr};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -10,6 +11,7 @@ type Callback = extern "C" fn(*mut c_void, i32, *const f32, usize, *const c_char
 type OnEvent = Box<dyn Fn(Event) + Send + Sync>;
 
 unsafe extern "C" {
+    fn recap_set_vietnamese(vietnamese: bool);
     fn recap_free(text: *mut c_char);
     fn recap_permission(mic: bool) -> i32;
     fn recap_request_permission(mic: bool) -> i32;
@@ -29,11 +31,11 @@ fn take(text: *mut c_char) -> Option<String> {
 }
 
 fn failure(error: *mut c_char) -> anyhow::Error {
-    anyhow!(take(error).unwrap_or_else(|| "Không ghi được màn hình.".into()))
+    anyhow!(take(error).unwrap_or_else(|| tr!("Could not record the screen.", "Không ghi được màn hình.").into()))
 }
 
 fn c_path(path: &Path) -> Result<CString> {
-    CString::new(path.as_os_str().as_encoded_bytes()).context("Đường dẫn lưu cuộc họp không hợp lệ.")
+    CString::new(path.as_os_str().as_encoded_bytes()).context(tr!("The folder for saving this meeting is not valid.", "Đường dẫn lưu cuộc họp không hợp lệ."))
 }
 
 fn to_permission(code: i32) -> Permission {
@@ -44,13 +46,17 @@ fn to_permission(code: i32) -> Permission {
     }
 }
 
+/// Swift words its messages in the language of the latest call.
+fn follow_language() { unsafe { recap_set_vietnamese(recap_lang::get() == Lang::Vi) } }
+
 pub fn permission(kind: Kind) -> Permission { to_permission(unsafe { recap_permission(kind == Kind::Mic) }) }
 pub fn request_permission(kind: Kind) -> Permission { to_permission(unsafe { recap_request_permission(kind == Kind::Mic) }) }
 
 pub fn displays() -> Result<Vec<Display>> {
+    follow_language();
     let mut error = null_mut();
     let json = take(unsafe { recap_displays(&mut error) }).ok_or_else(|| failure(error))?;
-    serde_json::from_str(&json).context("Không đọc được danh sách màn hình.")
+    serde_json::from_str(&json).context(tr!("Could not read the list of screens.", "Không đọc được danh sách màn hình."))
 }
 
 extern "C" fn on_event(context: *mut c_void, kind: i32, pcm: *const f32, count: usize, message: *const c_char) {
@@ -79,6 +85,7 @@ impl Recorder {
     pub fn start(o: Options, callback: OnEvent) -> Result<Recorder> {
         let (video, shots) = (c_path(&o.video_path)?, c_path(&o.shots_dir)?);
         let context = Box::into_raw(Box::new(callback));
+        follow_language();
         let mut error = null_mut();
         let handle = unsafe {
             recap_start(o.display_id.unwrap_or(0), video.as_ptr(), shots.as_ptr(), context.cast(), on_event, &mut error)
@@ -96,6 +103,7 @@ impl Recorder {
 
     fn close(&mut self) -> Option<Result<f64>> {
         let handle = self.handle.take()?;
+        follow_language();
         let mut error = null_mut();
         let seconds = unsafe { recap_stop(handle.as_ptr(), &mut error) };
         // No event is sent once recap_stop has returned.

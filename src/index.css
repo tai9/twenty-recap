@@ -159,6 +159,32 @@
   font-stretch: 118%;
 }
 
+.switch {
+  appearance: none;
+  flex-shrink: 0;
+  width: 38px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--c-control);
+  transition: background-color 160ms;
+}
+.switch::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--c-page);
+  transition: transform 160ms var(--ease-out);
+}
+.switch:checked {
+  background: var(--c-ink);
+}
+.switch:checked::before {
+  transform: translateX(16px);
+}
+
 .scroll {
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -168,6 +194,7 @@
   height: 10px;
 }
 .scroll::-webkit-scrollbar-thumb {
+  min-height: 32px;
   background: var(--c-control);
   background-clip: padding-box;
   border: 3px solid transparent;
@@ -221,6 +248,20 @@
   }
 }
 
+.dialog {
+  animation: dialog 220ms var(--ease-out);
+}
+.dialog::backdrop {
+  background: rgb(0 0 0 / 0.4);
+  animation: fade-in 160ms;
+}
+@keyframes dialog {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+}
+
 .live-dot {
   animation: live 1.6s ease-in-out infinite;
 }
@@ -270,6 +311,17 @@
   line-height: 1.62;
   overflow-wrap: break-word;
 }
+/* Text in both directions in one recap: every block follows its own first letter. */
+.prose :is(p, li, h1, h2, h3, h4) {
+  unicode-bidi: plaintext;
+}
+.prose :is(pre, code) {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+.prose pre {
+  text-align: left;
+}
 .prose > :first-child {
   margin-top: 0;
 }
@@ -302,7 +354,7 @@
 .prose ul,
 .prose ol {
   margin: 0.6em 0;
-  padding-left: 1.35em;
+  padding-inline-start: 1.35em;
 }
 .prose ul {
   list-style: disc;
@@ -318,13 +370,14 @@
 }
 .prose li.task-list-item {
   list-style: none;
-  margin-left: -1.35em;
+  margin-inline-start: -1.35em;
 }
 .prose li input[type="checkbox"] {
   appearance: none;
   width: 0.95em;
   height: 0.95em;
-  margin: 0 0.5em 0 0;
+  margin: 0;
+  margin-inline-end: 0.5em;
   border: 1.5px solid var(--c-control);
   border-radius: 3px;
   vertical-align: -0.12em;
@@ -383,13 +436,14 @@ aside .prose pre code {
   line-height: 1.45;
 }
 .prose th {
-  text-align: left;
+  text-align: start;
   font-weight: 600;
   color: var(--c-ink-2);
 }
 .prose th,
 .prose td {
-  padding: 0.5em 1em 0.5em 0;
+  padding: 0.5em 0;
+  padding-inline-end: 1em;
   border-bottom: 1px solid var(--c-line);
   vertical-align: top;
 }
@@ -402,7 +456,8 @@ aside .prose pre code {
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,
-  ::after {
+  ::after,
+  ::backdrop {
     animation-duration: 1ms !important;
     animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;

@@ -56,7 +56,7 @@ export function Composer({ meetingId, options, answering, canSend, onSend, onSto
       images.map(async (image, i) => {
         try {
           const kind = image.type.slice("image/".length).replace("jpeg", "jpg").replace("svg+xml", "svg");
-          add([await api.saveAttachment(meetingId, `anh-dan-${stamp}${i ? `-${i + 1}` : ""}.${kind}`, await readBase64(image))]);
+          add([await api.saveAttachment(meetingId, `${t.chat.pastedImage}-${stamp}${i ? `-${i + 1}` : ""}.${kind}`, await readBase64(image))]);
         } catch (error) {
           onError(errorText(error));
         } finally {
@@ -100,6 +100,7 @@ export function Composer({ meetingId, options, answering, canSend, onSend, onSto
       <textarea
         ref={input}
         rows={1}
+        dir="auto"
         aria-label={t.chat.label}
         placeholder={t.chat.placeholder}
         value={draft}

@@ -99,7 +99,7 @@ function Questions({ questions, busy, error, onAnswer }: {
     <Card title={t.chat.questionTitle} error={error}>
       {questions.map((q, i) => (
         <fieldset key={q.question} disabled={busy} className="mt-3">
-          <legend className="mb-1.5">{q.question}</legend>
+          <legend dir="auto" className="mb-1.5">{q.question}</legend>
           <div className="space-y-1">
             {q.options.map((option) => {
               const checked = picked[q.question]?.includes(option.label) ?? false;
@@ -107,8 +107,8 @@ function Questions({ questions, busy, error, onAnswer }: {
                 <label key={option.label} className={`flex gap-2.5 rounded-lg px-2.5 py-2 has-focus-visible:outline-2 has-focus-visible:outline-signal ${checked ? "bg-hover" : "bg-side hover:bg-hover"}`}>
                   <input type={q.multiSelect ? "checkbox" : "radio"} name={`question-${i}`} checked={checked} onChange={() => pick(q, option.label)} className="mt-0.5 size-4 shrink-0 accent-(--c-signal) outline-none" />
                   <span className="min-w-0">
-                    <span className="block leading-5 font-medium">{option.label}</span>
-                    {option.description && <span className="block text-[13px] leading-5 text-ink-2">{option.description}</span>}
+                    <span dir="auto" className="block leading-5 font-medium">{option.label}</span>
+                    {option.description && <span dir="auto" className="block text-[13px] leading-5 text-ink-2">{option.description}</span>}
                   </span>
                 </label>
               );

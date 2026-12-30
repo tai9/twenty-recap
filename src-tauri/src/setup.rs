@@ -4,6 +4,7 @@ use crate::state::{self, emit, lock};
 use crate::os;
 use anyhow::{Result, anyhow, bail};
 use recap_claude::{Cancel, SetupError, SetupEvent};
+use recap_lang::tr;
 use serde::Serialize;
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -93,6 +94,19 @@ impl Setup {
         Some(self.status.clone())
     }
 
+    pub fn working(&self) -> bool {
+        self.working > 0
+    }
+
+    /// An error is a finished sentence: it does not outlive a change of language.
+    fn forget_error(&mut self) -> Option<Status> {
+        if self.status.phase != Phase::Error {
+            return None;
+        }
+        self.status = Status::default();
+        Some(self.status.clone())
+    }
+
     /// Also clears an error or a finished run.
     fn cancel(&mut self) -> Status {
         if let Some(run) = self.run.take() {
@@ -113,15 +127,16 @@ pub fn status(app: &AppHandle) -> Status {
 }
 
 /// Returns at once; progress arrives as `claude:setup` events. Does nothing while a run is going.
-pub fn start(app: &AppHandle, relogin: bool) {
+pub fn start(app: &AppHandle, relogin: bool) -> Result<()> {
     let cancel = Cancel::default();
     let (codes, received) = std::sync::mpsc::channel();
     let started = {
         let state = state::get(app);
+        let _open = state.begin_work()?;
         let mut setup = lock(&state.setup);
         setup.begin(cancel.clone(), codes).map(|id| (id, setup.status.clone()))
     };
-    let Some((id, first)) = started else { return };
+    let Some((id, first)) = started else { return Ok(()) };
     show(app, first);
     let app = app.clone();
     thread::spawn(move || {
@@ -139,6 +154,7 @@ pub fn start(app: &AppHandle, relogin: bool) {
             show(&app, status);
         }
     });
+    Ok(())
 }
 
 pub fn cancel(app: &AppHandle) {
@@ -146,21 +162,28 @@ pub fn cancel(app: &AppHandle) {
     show(app, status);
 }
 
+pub fn forget_error(app: &AppHandle) {
+    let status = lock(&state::get(app).setup).forget_error();
+    if let Some(status) = status {
+        show(app, status);
+    }
+}
+
 /// The code the sign-in page shows, when the browser could not report back by itself.
 pub fn submit_code(app: &AppHandle, code: &str) -> Result<()> {
     let code = code.trim();
     if code.is_empty() || code.len() > 2000 || code.chars().any(char::is_control) {
-        bail!("Mã không hợp lệ. Hãy chép lại mã trên trang web.");
+        bail!(tr!("That code is not valid. Copy it from the web page again.", "Mã không hợp lệ. Hãy chép lại mã trên trang web."));
     }
     let state = state::get(app);
     let setup = lock(&state.setup);
-    let gone = || anyhow!("Không còn đang chờ đăng nhập. Hãy bấm Thử lại.");
+    let gone = || anyhow!(tr!("The app is no longer waiting for you to sign in. Try again.", "Không còn đang chờ đăng nhập. Hãy bấm Thử lại."));
     setup.run.as_ref().ok_or_else(gone)?.codes.send(code.to_string()).map_err(|_| gone())
 }
 
 pub fn reopen_login(app: &AppHandle) -> Result<()> {
     let page = lock(&state::get(app).setup).login_page.clone();
-    os::open_url(&page.ok_or_else(|| anyhow!("Chưa có trang đăng nhập để mở."))?)
+    os::open_url(&page.ok_or_else(|| anyhow!(tr!("There is no sign-in page to open yet.", "Chưa có trang đăng nhập để mở.")))?)
 }
 
 /// Stops a running setup and waits for its processes to end, before the app exits.
@@ -206,5 +229,10 @@ mod tests {
         let status = setup.end(id, &failure).unwrap();
         assert_eq!((status.phase, status.message.as_deref(), status.can_reopen), (Phase::Error, Some("Hết giờ"), false));
         assert!(setup.login_page.is_none());
+        assert_eq!(setup.forget_error().unwrap().message, None);
+        // A run in progress goes on.
+        begin(&mut setup).unwrap();
+        assert!(setup.forget_error().is_none());
+        assert_eq!(setup.status.phase, Phase::Checking);
     }
 }

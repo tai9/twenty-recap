@@ -1,6 +1,7 @@
 //! The transcript is other people's words and Claude may write in the meeting folder, so what a run is not meant
 //! to change is put back afterwards.
 use anyhow::{Context, Result};
+use recap_lang::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -82,15 +83,15 @@ impl Guard {
         #[cfg(windows)]
         let mut held = Vec::new();
         if strict {
-            let data = dir.parent().and_then(Path::parent).context("Thư mục cuộc họp không hợp lệ")?;
-            let copy_dir = data.join("guard").join(dir.file_name().context("Thư mục cuộc họp không hợp lệ")?);
+            let data = dir.parent().and_then(Path::parent).context(tr!("The meeting folder is not valid", "Thư mục cuộc họp không hợp lệ"))?;
+            let copy_dir = data.join("guard").join(dir.file_name().context(tr!("The meeting folder is not valid", "Thư mục cuộc họp không hợp lệ"))?);
             // Left over from a run that was killed.
             let _ = fs::remove_dir_all(&copy_dir);
             copies = Some(Copies { dir: copy_dir, files: HashMap::new() });
         }
         walk(dir, Path::new(""), &mut |path, is_file| {
             if is_file && (is_app_data(path) || is_config(path)) {
-                kept.insert(path.to_path_buf(), fs::read(dir.join(path)).context("Không đọc được thư mục cuộc họp")?);
+                kept.insert(path.to_path_buf(), fs::read(dir.join(path)).context(tr!("Could not read the meeting folder", "Không đọc được thư mục cuộc họp"))?);
             } else if let Some(copies) = copies.as_mut().filter(|_| is_file && path != Path::new("recap.md")) {
                 #[cfg(windows)]
                 if let Some(file) = hold(&dir.join(path)) {
@@ -99,10 +100,10 @@ impl Guard {
                     return Ok(true);
                 }
                 let copy = copies.dir.join(path);
-                fs::create_dir_all(copy.parent().context("Thư mục cuộc họp không hợp lệ")?)?;
-                let before = stamp(&dir.join(path)).context("Không đọc được thư mục cuộc họp")?;
+                fs::create_dir_all(copy.parent().context(tr!("The meeting folder is not valid", "Thư mục cuộc họp không hợp lệ"))?)?;
+                let before = stamp(&dir.join(path)).context(tr!("Could not read the meeting folder", "Không đọc được thư mục cuộc họp"))?;
                 fs::copy(dir.join(path), copy)
-                    .with_context(|| format!("Không giữ được bản sao của {}", path.display()))?;
+                    .with_context(|| trf!("Could not keep a copy of {}", "Không giữ được bản sao của {}", path.display()))?;
                 copies.files.insert(path.to_path_buf(), before);
             }
             known.insert(path.to_path_buf());
@@ -148,7 +149,10 @@ impl Guard {
         if let Some(copies) = self.copies.take() {
             keep(copies);
         }
-        Err(failure.context("Chưa khôi phục được hết thư mục cuộc họp, có thể một file đang mở trong ứng dụng khác"))
+        Err(failure.context(tr!(
+            "Could not restore the whole meeting folder. A file may be open in another app",
+            "Chưa khôi phục được hết thư mục cuộc họp, có thể một file đang mở trong ứng dụng khác"
+        )))
     }
 
     fn put_back(&self, path: &Path, before: &(u64, SystemTime)) -> Result<()> {
@@ -162,7 +166,7 @@ impl Guard {
         if let (Some(parent), Some(copies)) = (file.parent(), &self.copies) {
             fs::create_dir_all(parent)?;
             fs::copy(copies.dir.join(path), &file)
-                .with_context(|| format!("Không khôi phục được {}", path.display()))?;
+                .with_context(|| trf!("Could not restore {}", "Không khôi phục được {}", path.display()))?;
         }
         Ok(())
     }
@@ -180,7 +184,7 @@ impl Guard {
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(&file, old).with_context(|| format!("Không khôi phục được {}", path.display()))
+        fs::write(&file, old).with_context(|| trf!("Could not restore {}", "Không khôi phục được {}", path.display()))
     }
 }
 
@@ -209,8 +213,8 @@ fn walk(dir: &Path, below: &Path, visit: &mut dyn FnMut(&Path, bool) -> Result<b
 
 /// Moves `dir/path` to `<data>/quarantine/<meeting>/path`: out of the way of later runs, but not lost.
 fn set_aside(dir: &Path, path: &Path) -> Result<()> {
-    let data = dir.parent().and_then(Path::parent).context("Thư mục cuộc họp không hợp lệ")?;
-    let target = data.join("quarantine").join(dir.file_name().context("Thư mục cuộc họp không hợp lệ")?).join(path);
+    let data = dir.parent().and_then(Path::parent).context(tr!("The meeting folder is not valid", "Thư mục cuộc họp không hợp lệ"))?;
+    let target = data.join("quarantine").join(dir.file_name().context(tr!("The meeting folder is not valid", "Thư mục cuộc họp không hợp lệ"))?).join(path);
     let mut free = target.clone();
     let mut n = 1;
     while fs::symlink_metadata(&free).is_ok() {
@@ -220,7 +224,9 @@ fn set_aside(dir: &Path, path: &Path) -> Result<()> {
     if let Some(parent) = free.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::rename(dir.join(path), free).with_context(|| format!("Không chuyển được {} ra khỏi thư mục cuộc họp", path.display()))
+    fs::rename(dir.join(path), free).with_context(|| {
+        trf!("Could not move {} out of the meeting folder", "Không chuyển được {} ra khỏi thư mục cuộc họp", path.display())
+    })
 }
 
 #[cfg(test)]

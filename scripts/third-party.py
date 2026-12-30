@@ -9,8 +9,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "src-tauri/resources/licenses/THIRD_PARTY.txt"
 INTRO = """Twenty Recap includes the software and models below.
 
-Speech recognition: tinyasr (https://github.com/dkaraush/tinyasr) and its Vietnamese model, Apache License 2.0.
-The model was trained primarily on YODAS v3 (https://huggingface.co/datasets/espnet/yodas3), CC BY 3.0.
+Speech recognition: tinyasr (https://github.com/dkaraush/tinyasr) and its models, Apache License 2.0.
+The models for Vietnamese (vi) and for English, Spanish, Italian, Portuguese (en-es-it-pt) come with the app; the ones for
+other languages are downloaded when you choose such a language, under the same licence.
+They were trained primarily on YODAS v3 (https://huggingface.co/datasets/espnet/yodas3) by ESPnet, CC BY 3.0,
+a corpus of Creative Commons-licensed YouTube audio; the dataset card names the sources.
 Voice detection: Silero VAD (https://github.com/snakers4/silero-vad), MIT License, Copyright (c) 2020-present Silero Team.
 Typeface: Archivo, SIL Open Font License 1.1.
 """
