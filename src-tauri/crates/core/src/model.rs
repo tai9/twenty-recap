@@ -62,6 +62,76 @@ pub struct Meeting {
     /// version of the app knows.
     #[serde(default = "before_languages")]
     pub language: String,
+    /// The UI reads `MeetingDetail::measurements` instead.
+    #[serde(default)]
+    pub measured: Measured,
+}
+
+/// What was measured while the meeting was made. Nothing for one from before that.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Measured {
+    pub transcript_sec: Option<f64>,
+    /// Of the last recap that succeeded.
+    pub recap: Option<RecapRun>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tokens {
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output: u64,
+}
+
+/// One run of Claude. What it did not tell is None.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClaudeRun {
+    pub seconds: f64,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub tokens: Option<Tokens>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecapRun {
+    #[serde(flatten)]
+    pub run: ClaudeRun,
+    /// How many different ones Claude opened.
+    pub screenshots: u32,
+}
+
+/// Seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Speaking {
+    pub me: f64,
+    pub others: f64,
+}
+
+impl Speaking {
+    /// None when nobody is told apart.
+    pub fn of(segments: &[Segment]) -> Option<Speaking> {
+        let of = |who| segments.iter().filter(|s| s.speaker == who).map(|s| (s.end - s.start).max(0.0)).sum();
+        let named = segments.iter().any(|s| s.speaker != Speaker::Unknown);
+        named.then(|| Speaking { me: of(Speaker::Me), others: of(Speaker::Others) })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Disk {
+    pub media_bytes: u64,
+    pub shots_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Measurements {
+    #[serde(flatten)]
+    pub measured: Measured,
+    pub speaking: Option<Speaking>,
+    pub disk: Disk,
 }
 
 /// Meetings recorded before there was a choice are Vietnamese.
@@ -112,6 +182,8 @@ pub struct ChatMessage {
     pub attachments: Vec<String>,
     pub steps: Vec<ChatStep>,
     pub files: Vec<ChatFile>,
+    /// On answers that were finished.
+    pub run: Option<ClaudeRun>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +218,7 @@ pub struct MeetingDetail {
     pub video_path: Option<String>,
     pub audio_path: Option<String>,
     pub busy: bool,
+    pub measurements: Measurements,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -2,7 +2,7 @@
 use crate::applog::report;
 use anyhow::Context;
 use recap_core::languages::{BUNDLED, Language};
-use recap_core::model::{ChatMode, ChatModel, Meeting, MeetingStatus, Settings};
+use recap_core::model::{ChatMode, ChatModel, ClaudeRun, Meeting, MeetingStatus, RecapRun, Settings, Tokens};
 use recap_core::store::Store;
 use recap_lang::{Lang, tr};
 use std::path::{Path, PathBuf};
@@ -49,6 +49,17 @@ pub fn recap_outcome(failure: Option<String>, stopped: bool, had_recap: bool) ->
         Some(_) if stopped => (MeetingStatus::RecapFailed, Some(tr!("Stopped, as you asked", "Đã dừng theo yêu cầu").into())),
         Some(error) => (MeetingStatus::RecapFailed, Some(error)),
     }
+}
+
+/// The numbers to keep after a recap run: `new` when it succeeded, else those of the `old` recap as long as that is still
+/// the one there.
+pub fn recap_measured(old: Option<RecapRun>, new: Option<RecapRun>, rewritten: bool) -> Option<RecapRun> {
+    new.or(old.filter(|_| !rewritten))
+}
+
+pub fn claude_run(seconds: f64, run: recap_claude::Run) -> ClaudeRun {
+    let tokens = run.tokens.map(|t| Tokens { input: t.input, cache_read: t.cache_read, cache_write: t.cache_write, output: t.output });
+    ClaudeRun { seconds, model: run.model, effort: run.effort, tokens }
 }
 
 /// The error to show for a chat turn and whether its message is worth keeping. `answered` is true when there is
@@ -163,6 +174,17 @@ mod tests {
         BUNDLED.iter().for_each(|f| std::fs::write(bundle.join("resources/models").join(f), b"x").unwrap());
         assert_eq!(models_dir(&bundle, Some(&source)), bundle.join("resources/models"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn numbers_stay_with_the_recap_they_are_about() {
+        let run = |seconds| RecapRun { run: claude_run(seconds, Default::default()), screenshots: 0 };
+        let (old, new) = (Some(run(10.0)), Some(run(20.0)));
+        assert_eq!(recap_measured(old.clone(), new.clone(), true), new);
+        // Stopped or failed: the old recap is back in its place, or it is not.
+        assert_eq!(recap_measured(old.clone(), None, false), old);
+        assert_eq!(recap_measured(old, None, true), None);
+        assert_eq!(recap_measured(None, None, false), None);
     }
 
     #[test]

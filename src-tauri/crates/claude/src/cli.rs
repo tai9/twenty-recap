@@ -1,5 +1,6 @@
 //! Finding the CLI, starting it with a clean environment and reading its stream-json output.
 use crate::Cancel;
+use crate::meter::{Meter, Run};
 use anyhow::anyhow;
 use recap_lang::{tr, trf};
 use serde_json::Value;
@@ -190,6 +191,15 @@ pub fn logged_in(bin: &Path, cwd: &Path) -> bool {
 pub struct Done {
     pub text: String,
     pub session_id: Option<String>,
+    meter: Meter,
+    result: Value,
+}
+
+impl Done {
+    /// `record`: Claude Code's own record of the session.
+    pub fn run(self, record: Option<&Path>) -> Run {
+        self.meter.finish(&self.result, record)
+    }
 }
 
 pub enum RunError {
@@ -282,6 +292,7 @@ pub struct Stream {
     pub text: String,
     new_block: bool,
     pub result: Option<Value>,
+    meter: Meter,
 }
 
 impl Stream {
@@ -311,7 +322,10 @@ impl Stream {
                 }
             }
             Some("result") => self.result = Some(value.take()),
-            _ => return Some(value),
+            _ => {
+                self.meter.message(&value);
+                return Some(value);
+            }
         }
         None
     }
@@ -404,7 +418,8 @@ impl Process {
                 stream.text = result["result"].as_str().unwrap_or_default().to_owned();
                 on_text(&stream.text);
             }
-            return Ok(Done { text: stream.text, session_id: result["session_id"].as_str().map(str::to_owned) });
+            let session_id = result["session_id"].as_str().map(str::to_owned);
+            return Ok(Done { text: stream.text, session_id, meter: stream.meter, result });
         }
         let stderr = String::from_utf8_lossy(&self.errors.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
         let reason = result["result"]

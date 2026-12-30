@@ -116,6 +116,40 @@ export interface ChatMessage {
   steps: ChatStep[];
   /** On assistant messages. */
   files: ChatFile[];
+  /** On answers that were finished, from 0.4.0 on. */
+  run: ClaudeRun | null;
+}
+
+/** Of all requests of a run together. */
+export interface Tokens {
+  /** Read for the first time, without the two below. */
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+}
+
+/** What Claude Code reported about a run. Null: it did not say. */
+export interface ClaudeRun {
+  /** Without the time the computer slept or Claude waited for the user. */
+  seconds: number;
+  /** The one that answered: "claude-opus-5-6". */
+  model: string | null;
+  /** In Claude Code's own words: "low", "medium", "high", and maybe others later. */
+  effort: string | null;
+  tokens: Tokens | null;
+}
+
+/** For the curious. Null: not measured, as in meetings from before 0.4.0. */
+export interface Measurements {
+  /** From Stop to the finished transcript; for a file, all of its transcription. */
+  transcriptSec: number | null;
+  /** Of the last recap that succeeded. `screenshots`: how many different ones Claude opened. */
+  recap: (ClaudeRun & { screenshots: number }) | null;
+  /** Seconds. Null while there is no finished transcript, and when nobody is told apart. */
+  speaking: { me: number; others: number } | null;
+  /** What the app keeps now; 0 when it is gone. */
+  disk: { mediaBytes: number; shotsBytes: number };
 }
 
 export interface ChatQuestion {
@@ -167,6 +201,7 @@ export interface MeetingDetail extends Meeting {
   chatSteps: ChatStep[];
   chatText: string;
   saved: SavedCopy | null;
+  measurements: Measurements;
 }
 
 export interface Display {

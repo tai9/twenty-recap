@@ -3,6 +3,7 @@ use crate::applog::report;
 use crate::{export, jobs};
 use crate::logic::level;
 use crate::state::{self, App, Slot, emit, lock};
+use crate::stopwatch::Stopwatch;
 use anyhow::{Context, Result, anyhow, bail};
 use recap_capture::{Event, Options, Recorder, Track};
 use recap_core::asr::Transcriber;
@@ -233,6 +234,7 @@ pub fn stop(app: &AppHandle, only: Option<&str>) -> Result<Meeting> {
 pub fn close(app: &AppHandle, only: Option<&str>, recap: bool) -> Result<Meeting> {
     let state = state::get(app);
     let active = take(&state, only).ok_or_else(|| anyhow!(tr!("Nothing is being recorded.", "Không có buổi ghi nào đang chạy.")))?;
+    let watch = Stopwatch::start();
     let Active { id, recorder, live, started, awake } = active;
     let elapsed = started.elapsed().as_secs_f64();
     let stopped = recorder.stop();
@@ -249,7 +251,7 @@ pub fn close(app: &AppHandle, only: Option<&str>, recap: bool) -> Result<Meeting
     if let Err(e) = &stopped {
         report("recorder stop", e);
     }
-    jobs::spawn_transcript(app.clone(), id.clone(), transcriber, recap);
+    jobs::spawn_transcript(app.clone(), id.clone(), transcriber, recap, move || watch.seconds());
     let copying = app.clone();
     // On its own: a slow disk must not hold up the recap.
     thread::spawn(move || {

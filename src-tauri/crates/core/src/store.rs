@@ -73,6 +73,7 @@ impl Store {
             media_kind: MediaKind::Video,
             imported_at: None,
             language: language.code.into(),
+            measured: Measured::default(),
         };
         change(&mut m);
         self.save(&m)?;
@@ -118,14 +119,26 @@ impl Store {
             })
             .collect();
         shots.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let segments = read_segments(&dir)?;
+        let size = |path: &Path| fs::metadata(path).map_or(0, |m| m.len());
+        let measurements = Measurements {
+            measured: meeting.measured.clone(),
+            // Before the transcript is finished, it still has echoes of the others under "me".
+            speaking: if matches!(meeting.status, MeetingStatus::Recording | MeetingStatus::Transcribing) { None } else { Speaking::of(&segments) },
+            disk: Disk {
+                media_bytes: ["video.mp4", "audio.m4a"].iter().map(|name| size(&dir.join(name))).sum(),
+                shots_bytes: shots.iter().map(|s| size(Path::new(&s.path))).sum(),
+            },
+        };
         Ok(MeetingDetail {
-            segments: read_segments(&dir)?,
+            segments,
             recap: fs::read_to_string(dir.join("recap.md")).ok(),
             chat: read_chat(&dir).unwrap_or_default(),
             shots,
             video_path: meeting.has_video.then(|| dir.join("video.mp4").to_string_lossy().into_owned()),
             audio_path: meeting.has_audio.then(|| dir.join("audio.m4a").to_string_lossy().into_owned()),
             busy,
+            measurements,
             meeting,
         })
     }
@@ -259,7 +272,10 @@ impl Store {
                 .to_string(),
                 MeetingStatus::Ready | MeetingStatus::RecapFailed => continue,
             };
-            if m.status != MeetingStatus::Recapping {
+            if m.status == MeetingStatus::Recapping {
+                // Nobody knows whether the recap there is still the one they are about.
+                m.measured.recap = None;
+            } else {
                 if let Err(e) = self.finalize_transcript(&m.id) {
                     error = trf!(
                         "The app was interrupted and the transcript could not be finished: {e}",
@@ -690,6 +706,53 @@ mod tests {
         assert_eq!(s.get(&made[3]).unwrap().status, MeetingStatus::Ready);
     }
 
+    fn recap_run() -> RecapRun {
+        let tokens = Tokens { input: 8, cache_read: 33_401, cache_write: 9_010, output: 1_352 };
+        let run = ClaudeRun { seconds: 41.5, model: Some("claude-opus-5-6".into()), effort: None, tokens: Some(tokens) };
+        RecapRun { run, screenshots: 3 }
+    }
+
+    #[test]
+    fn measurements_are_kept_with_the_meeting_and_the_rest_is_worked_out() {
+        let (_t, s) = store("measured");
+        let mut m = s.create(speech("en")).unwrap();
+        let dir = s.dir(&m.id).unwrap();
+        for x in [seg(Speaker::Me, 0.0, "a"), seg(Speaker::Others, 2.0, "b"), seg(Speaker::Others, 5.5, "c"), Segment { end: 8.0, ..seg(Speaker::Me, 9.0, "d") }] {
+            s.append_segment(&m.id, &x).unwrap();
+        }
+        fs::create_dir(dir.join("shots")).unwrap();
+        for (file, bytes) in [("video.mp4", 1000), ("shots/00-00-01.jpg", 30), ("shots/00-00-09.jpg", 12), ("shots/other.txt", 500)] {
+            fs::write(dir.join(file), vec![0; bytes]).unwrap();
+        }
+        assert_eq!(s.detail(&m.id, false).unwrap().measurements.speaking, None, "still recording");
+        m.status = MeetingStatus::Ready;
+        m.measured = Measured { transcript_sec: Some(12.3), recap: Some(recap_run()) };
+        s.save(&m).unwrap();
+        assert_eq!(s.get(&m.id).unwrap().measured, m.measured);
+        let json = serde_json::to_value(s.detail(&m.id, false).unwrap()).unwrap();
+        assert_eq!(json["measurements"], serde_json::json!({
+            "transcriptSec": 12.3,
+            "recap": {
+                "seconds": 41.5, "model": "claude-opus-5-6", "effort": null, "screenshots": 3,
+                "tokens": { "input": 8, "cacheRead": 33401, "cacheWrite": 9010, "output": 1352 }
+            },
+            "speaking": { "me": 2.0, "others": 4.0 },
+            "disk": { "mediaBytes": 1000, "shotsBytes": 42 }
+        }));
+        assert_eq!(Speaking::of(&[seg(Speaker::Unknown, 0.0, "a")]), None);
+        assert_eq!(Speaking::of(&[]), None);
+    }
+
+    #[test]
+    fn an_interrupted_recap_leaves_no_numbers_of_an_earlier_one() {
+        let (_t, s) = store("measured-crash");
+        let made = |status| s.create_with(speech("en"), |m| (m.status, m.measured) = (status, Measured { transcript_sec: Some(3.0), recap: Some(recap_run()) })).unwrap().id;
+        let (cut, whole) = (made(MeetingStatus::Recapping), made(MeetingStatus::Ready));
+        s.recover().unwrap();
+        assert_eq!(s.get(&cut).unwrap().measured, Measured { transcript_sec: Some(3.0), recap: None });
+        assert_eq!(s.get(&whole).unwrap().measured.recap, Some(recap_run()));
+    }
+
     #[test]
     fn an_imported_file_names_nobody() {
         let (_t, s) = store("unknown");
@@ -773,7 +836,7 @@ mod compatibility {
         fs::write(store.dir(&id).unwrap().join("chat.json"), r#"[{"role":"assistant","text":"chào","at":""}]"#).unwrap();
         fs::write(root.join("settings.json"), r#"{"glossary":"x","videoRetentionDays":3}"#).unwrap();
         let chat = store.detail(&id, false).unwrap().chat;
-        assert!(chat.len() == 1 && chat[0].steps.is_empty() && chat[0].files.is_empty() && chat[0].attachments.is_empty());
+        assert!(chat.len() == 1 && chat[0].steps.is_empty() && chat[0].files.is_empty() && chat[0].attachments.is_empty() && chat[0].run.is_none());
         let settings = store.settings();
         assert_eq!((settings.video_retention_days, settings.chat_model, settings.chat_mode), (3, ChatModel::Default, ChatMode::Edits));
         assert_eq!((settings.language, settings.meeting_language, settings.ask_language), (None, None, true));
@@ -791,6 +854,10 @@ mod compatibility {
         fs::write(dir.join("segments.jsonl"), "{\"start\":1.0,\"end\":2.0,\"speaker\":\"me\",\"text\":\"chào\"}\n").unwrap();
         let read = store.get("2026-12-29_21-33-05").unwrap();
         assert_eq!((read.language.as_str(), read.media_kind, read.imported_at), ("vi", MediaKind::Video, None));
+        assert_eq!(read.measured, Measured::default());
+        let measured = serde_json::to_value(store.detail("2026-12-29_21-33-05", false).unwrap().measurements).unwrap();
+        let expected = serde_json::json!({ "transcriptSec": null, "recap": null, "speaking": { "me": 1.0, "others": 0.0 }, "disk": { "mediaBytes": 0, "shotsBytes": 0 } });
+        assert_eq!(measured, expected);
         store.finalize_transcript("2026-12-29_21-33-05").unwrap();
         assert_eq!(fs::read_to_string(dir.join("transcript.md")).unwrap(), "[00:01] Tôi: chào\n");
         fs::remove_dir_all(root).unwrap();

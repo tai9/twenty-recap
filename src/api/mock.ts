@@ -12,7 +12,7 @@
  * Connecting Claude succeeds by itself after a few seconds; the code "wrong" is refused.
  */
 import type {
-  Api, AppStatus, ChatAnswer, ChatFile, ChatMessage, ChatOptions, ChatRequest, ChatStep, Events, Language, Meeting, MeetingDetail, Segment,
+  Api, AppStatus, ChatAnswer, ChatFile, ChatMessage, ChatOptions, ChatRequest, ChatStep, ClaudeRun, Events, Language, Measurements, Meeting, MeetingDetail, Segment,
   Settings, Shot, ClaudeSetup, ImportProgress,
 } from "./types";
 import { EN, VI, EXPORT_COMMAND, SCRIPTS, type Line } from "./mock-content";
@@ -53,19 +53,29 @@ function daysAgo(days: number, hour: number, minute: number): string {
   return date.toISOString();
 }
 
+const CHAT_RUN: ClaudeRun = { seconds: 8.4, model: "claude-opus-5-6", effort: "medium", tokens: { input: 6, cacheRead: 41_880, cacheWrite: 1_204, output: 312 } };
+const RECAP_RUN: Measurements["recap"] = {
+  seconds: 74.2, model: "claude-opus-5-6", effort: "medium", tokens: { input: 14, cacheRead: 118_530, cacheWrite: 31_472, output: 3_906 }, screenshots: 2,
+};
+const MEASURED: Measurements = {
+  transcriptSec: 6.8, recap: RECAP_RUN, speaking: { me: 604, others: 1_731 }, disk: { mediaBytes: 412_300_000, shotsBytes: 6_840_000 },
+};
+/** As in a meeting from before 0.4.0. */
+const UNMEASURED: Measurements = { transcriptSec: null, recap: null, speaking: null, disk: { mediaBytes: 0, shotsBytes: 0 } };
+
 function makeMeeting(id: string, title: string, startedAt: string, durationSec: number, extra: Partial<MeetingDetail> = {}): MeetingDetail {
   return {
     id, title, startedAt, durationSec,
     status: "ready", error: null, hasVideo: true, hasAudio: false, mediaKind: "video", importedAt: null,
     language: "en", segments: toSegments(EN.lines), recap: EN.recap, chat: [], shots: SHOTS,
     videoPath: "mock/video.mp4", audioPath: null, busy: false,
-    chatRequests: [], chatSteps: [], chatText: "", saved: null,
+    chatRequests: [], chatSteps: [], chatText: "", saved: null, measurements: MEASURED,
     ...extra,
   };
 }
 
 const message = (role: ChatMessage["role"], text: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
-  role, text, at: new Date().toISOString(), attachments: [], steps: [], files: [], ...extra,
+  role, text, at: new Date().toISOString(), attachments: [], steps: [], files: [], run: null, ...extra,
 });
 
 const CLAUDE_ERROR = "Claude has reached its usage limit. Try again after 15:00.";
@@ -74,16 +84,16 @@ function seed(): MeetingDetail[] {
   return [
     makeMeeting("m1", "Sprint planning 2.4: new checkout", daysAgo(0, 9, 32), 2832, {
       chat: [
-        { role: "user", text: "What do I need to do, and by when?", at: daysAgo(0, 10, 30), attachments: [], steps: [], files: [] },
-        { role: "assistant", text: "You have **two things** to do:\n\n- Write the plan for turning the flag off and decide who is on call, due Friday, January 8 [36:45].\n- Ask the support team who answers tickets during the first two days of the rollout [41:15]. No date was set for this one.", at: daysAgo(0, 10, 31), attachments: [], steps: [], files: [] },
+        { role: "user", text: "What do I need to do, and by when?", at: daysAgo(0, 10, 30), attachments: [], steps: [], files: [], run: null },
+        { role: "assistant", text: "You have **two things** to do:\n\n- Write the plan for turning the flag off and decide who is on call, due Friday, January 8 [36:45].\n- Ask the support team who answers tickets during the first two days of the rollout [41:15]. No date was set for this one.", at: daysAgo(0, 10, 31), attachments: [], steps: [], files: [], run: CHAT_RUN },
       ],
     }),
     makeMeeting("m2", "1:1 with Ingrid", daysAgo(1, 16, 0), 1710),
-    makeMeeting("m3", "Customer demo: Halden Freight", daysAgo(1, 10, 5), 4380, { status: "recap_failed", error: CLAUDE_ERROR, recap: null }),
+    makeMeeting("m3", "Customer demo: Halden Freight", daysAgo(1, 10, 5), 4380, { status: "recap_failed", error: CLAUDE_ERROR, recap: null, measurements: { ...MEASURED, recap: null } }),
     makeMeeting("m4", VI.title, daysAgo(4, 14, 0), 1260, { language: "vi", segments: toSegments(VI.lines), recap: VI.recap, shots: [] }),
     makeMeeting("m5", "Senior Flutter interview: Oluwaseun Adeyemi-Lindqvist, technical round", daysAgo(6, 9, 0), 3660),
-    makeMeeting("m6", "Apple Pay contract with the payment provider", daysAgo(38, 15, 30), 2460, { hasVideo: false, videoPath: null }),
-    makeMeeting("m7", "November retro", daysAgo(40, 17, 0), 2940, { hasVideo: false, videoPath: null }),
+    makeMeeting("m6", "Apple Pay contract with the payment provider", daysAgo(38, 15, 30), 2460, { hasVideo: false, videoPath: null, measurements: { ...UNMEASURED, speaking: MEASURED.speaking } }),
+    makeMeeting("m7", "November retro", daysAgo(40, 17, 0), 2940, { hasVideo: false, videoPath: null, measurements: UNMEASURED }),
   ];
 }
 
@@ -199,7 +209,7 @@ export function createMockApi(): Api {
           : null;
     update(meeting, error
       ? { status: "recap_failed", error, busy: false }
-      : { status: "ready", recap: (meeting.language === "vi" ? VI : EN).recap.replace(/^# .*$/m, `# ${meeting.title}`), busy: false });
+      : { status: "ready", recap: (meeting.language === "vi" ? VI : EN).recap.replace(/^# .*$/m, `# ${meeting.title}`), busy: false, measurements: { ...meeting.measurements, recap: RECAP_RUN } });
     emit("claude:done", { meetingId: meeting.id, kind: "recap", error });
   }
 
@@ -238,6 +248,7 @@ export function createMockApi(): Api {
     if (outcome !== "done") store.delete(meeting.id);
     emit("import:ended", { meetingId: meeting.id, outcome, error: outcome === "failed" ? "This file is damaged: it cannot be read past 00:21:40" : null });
     if (outcome === "done") {
+      meeting.measurements = { ...meeting.measurements, transcriptSec: 96.5 };
       void wait(300).then(() => saveCopy(meeting));
       void writeRecap(meeting);
     }
@@ -322,7 +333,7 @@ export function createMockApi(): Api {
       await say("**Two things** are still open:\n\n- Who answers support tickets during the first two days of the rollout [41:15].\n- Whether to announce the new checkout with a push notification [43:00].\n\nAlso, the shipping cache does not yet handle rates that change during the day [21:48].");
     }
     const steps = meeting.chatSteps.map((s): ChatStep => (s.status === "running" ? { ...s, status: "error" } : s));
-    if (meeting.chatText || steps.length > 0) meeting.chat.push(message("assistant", meeting.chatText, { steps, files }));
+    if (meeting.chatText || steps.length > 0) meeting.chat.push(message("assistant", meeting.chatText, { steps, files, run: cancelled.has(id) ? null : CHAT_RUN }));
     Object.assign(meeting, { busy: false, chatText: "", chatSteps: [], chatRequests: [] });
     if (recap !== meeting.recap && !cancelled.has(id)) update(meeting, { recap });
     emit("claude:done", { meetingId: id, kind: "chat", error: null });
@@ -350,7 +361,7 @@ export function createMockApi(): Api {
       const { lines, untitled } = language === "vi" ? VI : EN;
       const now = new Date();
       const meeting = makeMeeting(`r${now.getTime()}`, `${untitled} ${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`, now.toISOString(), 0, {
-        language, status: "recording", segments: [], recap: null, shots: [], videoPath: null, hasVideo: false,
+        language, status: "recording", segments: [], recap: null, shots: [], videoPath: null, hasVideo: false, measurements: UNMEASURED,
       });
       store.set(meeting.id, meeting);
       active = meeting;
@@ -380,7 +391,7 @@ export function createMockApi(): Api {
       active = null;
       update(meeting, { status: "transcribing", hasVideo: true, videoPath: "mock/video.mp4" });
       void wait(300).then(() => saveCopy(meeting));
-      void wait(2500).then(() => writeRecap(Object.assign(meeting, { shots: meeting.language === "vi" ? [] : SHOTS })));
+      void wait(2500).then(() => writeRecap(Object.assign(meeting, { measurements: { ...MEASURED, recap: null }, shots: meeting.language === "vi" ? [] : SHOTS })));
       return summary(meeting);
     },
     discardRecording: async () => {
@@ -408,6 +419,7 @@ export function createMockApi(): Api {
       const meeting = makeMeeting(`i${Date.now()}`, title, daysAgo(3, 11, 15), durationSec, {
         language, status: "transcribing", segments: [], recap: null, importedAt: new Date().toISOString(), mediaKind,
         hasVideo: video, hasAudio: !video, shots: video ? SHOTS : [], videoPath: video ? "mock/video.mp4" : null, audioPath: video ? null : "mock/video.mp4",
+        measurements: { ...UNMEASURED, disk: MEASURED.disk },
       });
       store.set(meeting.id, meeting);
       importCancelled = false;
@@ -419,7 +431,18 @@ export function createMockApi(): Api {
       importCancelled = true;
       while (importing) await wait(50);
     },
-    onFileDrag: () => () => {},
+    // A browser does not tell where a file is, so the path is made up from its name.
+    onFileDrag: (handler) => {
+      const off = new AbortController();
+      const names = (e: DragEvent) => [...(e.dataTransfer?.files ?? [])].map((f) => `/Users/demo/Downloads/${f.name}`);
+      const listen = (type: "dragenter" | "dragover" | "dragleave" | "drop", act: (e: DragEvent) => void) =>
+        window.addEventListener(type, (e) => { e.preventDefault(); act(e); }, { signal: off.signal });
+      listen("dragenter", (e) => !e.relatedTarget && handler({ kind: "enter", paths: names(e).length > 0 ? names(e) : [...(e.dataTransfer?.items ?? [])].map((_, i) => `/Users/demo/Downloads/File ${i + 1}`) }));
+      listen("dragover", () => {});
+      listen("dragleave", (e) => !e.relatedTarget && handler({ kind: "leave" }));
+      listen("drop", (e) => handler({ kind: "drop", paths: names(e) }));
+      return () => off.abort();
+    },
 
     listMeetings: async () => {
       await wait(250);

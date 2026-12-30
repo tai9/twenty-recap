@@ -3,6 +3,7 @@ use anyhow::{Result, bail};
 use recap_capture::Kind;
 use recap_lang::tr;
 use std::path::Path;
+use std::time::Duration;
 
 #[cfg(not(windows))]
 mod system {
@@ -41,6 +42,18 @@ mod system {
             Kind::Mic => "Privacy_Microphone",
         };
         open_url(&format!("x-apple.systempreferences:com.apple.preference.security?{pane}"))
+    }
+
+    /// Time since the computer started, without the time it slept.
+    pub fn awake() -> Duration {
+        #[cfg(target_os = "macos")]
+        const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+        #[cfg(not(target_os = "macos"))]
+        const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: only fills in `now`.
+        unsafe { libc::clock_gettime(CLOCK, &mut now) };
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
     }
 
     /// On a disk image, or where macOS runs an app that was never moved out of Downloads.
@@ -114,6 +127,14 @@ mod system {
         unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
     }
 
+    /// Time since the computer started, without the time it slept.
+    pub fn awake() -> Duration {
+        let mut now = 0;
+        // SAFETY: only fills in `now`, in units of 100 ns.
+        unsafe { windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime(&mut now) };
+        Duration::from_nanos(now.saturating_mul(100))
+    }
+
     /// Windows reports success for a link nothing handles, after asking the user to find an app.
     pub fn open_link_to_desktop(url: &str) -> Result<()> {
         let mut name = [0u16; 512];
@@ -161,6 +182,6 @@ mod system {
 
 #[cfg(windows)]
 pub use system::keep_awake;
-pub use system::{free_bytes, open, open_link_to_desktop, open_privacy_settings, open_url, reveal};
+pub use system::{awake, free_bytes, open, open_link_to_desktop, open_privacy_settings, open_url, reveal};
 #[cfg(target_os = "macos")]
 pub use system::read_only;

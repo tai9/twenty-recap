@@ -2,12 +2,14 @@
 mod chat;
 mod cli;
 mod guard;
+mod meter;
 mod prompt;
 mod protocol;
 mod setup;
 #[cfg(windows)]
 mod windows;
 
+pub use meter::{Run, Tokens};
 pub use setup::{SetupError, SetupEvent};
 pub use chat::{Answer, Choice, Control, Event, Question, Request, Step, StepStatus, Turn};
 
@@ -127,7 +129,7 @@ impl Cancel {
 /// Blocking. Reads transcript.md and shots/, writes recap.md in the meeting's language: `language`, or the one named by
 /// `other` when it is neither of the two. `on_text` gets streamed text.
 /// Starts a new Claude session and remembers its id in the folder for `chat`. `imported`: the meeting comes from a file.
-pub fn recap(dir: &Path, language: Lang, other: Option<&str>, imported: bool, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<()> {
+pub fn recap(dir: &Path, language: Lang, other: Option<&str>, imported: bool, glossary: &str, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<Run> {
     if !dir.join("transcript.md").is_file() {
         bail!(tr!("This meeting has no transcript.md yet.", "Buổi họp này chưa có transcript.md."));
     }
@@ -146,7 +148,8 @@ pub fn recap(dir: &Path, language: Lang, other: Option<&str>, imported: bool, gl
 
     let failure = match run {
         Ok(done) if written => {
-            return restored.and(save_session(dir, done.session_id.as_deref().filter(|s| is_uuid(s)).unwrap_or(&session)));
+            restored?;
+            return keep_session(dir, &session, done).map(|(_, run)| run);
         }
         Ok(done) => anyhow!(trf!(
             "Claude finished but did not write recap.md. {}",
@@ -165,7 +168,7 @@ pub fn recap(dir: &Path, language: Lang, other: Option<&str>, imported: bool, gl
     Err(failure)
 }
 
-/// Blocking: one chat turn, continuing the meeting's session. Returns the answer. Text, tool steps and requests
+/// Blocking: one chat turn, continuing the meeting's session. Returns the answer and what it took. Text, tool steps and requests
 /// arrive through `on_event`; replies to requests are read from `answers`. Errors are for the user.
 /// `language` is the one of the two nearer to the meeting's.
 pub fn chat(
@@ -176,7 +179,7 @@ pub fn chat(
     control: &Control,
     answers: &Receiver<(String, Answer)>,
     on_event: &mut dyn FnMut(Event),
-) -> Result<String> {
+) -> Result<(String, Run)> {
     let guard = guard::Guard::chat(dir)?;
     let run = (|| {
         // Only a session made for Desktop is carried on: older ones are locked to editing the recap.
@@ -195,14 +198,17 @@ pub fn chat(
         (id, run)
     })();
     let restored = guard.restore();
-    let answer = finish_chat(dir, &run.0, run.1);
+    let answer = run.1.map_err(RunError::into_user_error).and_then(|done| keep_session(dir, &run.0, done));
     restored.and(answer)
 }
 
-fn finish_chat(dir: &Path, id: &str, run: Result<cli::Done, RunError>) -> Result<String> {
-    let done = run.map_err(RunError::into_user_error)?;
-    save_session(dir, done.session_id.as_deref().filter(|s| is_uuid(s)).unwrap_or(id))?;
-    Ok(done.text)
+/// Remembers the session of a run that succeeded, and returns its text and what it took.
+fn keep_session(dir: &Path, asked: &str, mut done: cli::Done) -> Result<(String, Run)> {
+    let id = done.session_id.take().filter(|s| is_uuid(s)).unwrap_or_else(|| asked.to_string());
+    save_session(dir, &id)?;
+    let text = std::mem::take(&mut done.text);
+    let record = config_dir().map(|config| project(dir, &config).join(format!("{id}.jsonl")));
+    Ok((text, done.run(record.as_deref())))
 }
 
 fn snapshot(path: &Path) -> Option<(SystemTime, Vec<u8>)> {
@@ -225,8 +231,22 @@ fn session_file(dir: &Path) -> Option<PathBuf> {
 /// What runs for this meeting left outside its folder: Claude Code's own record of the conversation, the session id,
 /// and files the guard set aside. Deleting a meeting deletes these too.
 pub fn traces(dir: &Path) -> Vec<PathBuf> {
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".claude")));
-    traces_in(dir, config.as_deref())
+    traces_in(dir, config_dir().as_deref())
+}
+
+fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".claude")))
+}
+
+/// Where Claude Code records what is said in a folder: named after it, with a dash for everything but ASCII letters and digits.
+fn project(dir: &Path, config: &Path) -> PathBuf {
+    let real = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let name: String = real
+        .to_string_lossy()
+        .encode_utf16()
+        .map(|c| char::from_u32(c.into()).filter(char::is_ascii_alphanumeric).unwrap_or('-'))
+        .collect();
+    config.join("projects").join(name)
 }
 
 fn traces_in(dir: &Path, config: Option<&Path>) -> Vec<PathBuf> {
@@ -239,14 +259,7 @@ fn traces_in(dir: &Path, config: Option<&Path>) -> Vec<PathBuf> {
     let guards = fs::read_dir(data.join("guard")).into_iter().flatten().flatten();
     found.extend(guards.filter(|e| e.file_name().to_str().is_some_and(|n| n == name || n.starts_with(&kept))).map(|e| e.path()));
     if let Some(config) = config {
-        // Claude Code names a project after its folder, with a dash for everything but ASCII letters and digits.
-        let real = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-        let project: String = real
-            .to_string_lossy()
-            .encode_utf16()
-            .map(|c| char::from_u32(c.into()).filter(char::is_ascii_alphanumeric).unwrap_or('-'))
-            .collect();
-        found.push(config.join("projects").join(project));
+        found.push(project(dir, config));
     }
     found.retain(|p| fs::symlink_metadata(p).is_ok());
     found

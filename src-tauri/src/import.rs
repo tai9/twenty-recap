@@ -4,6 +4,7 @@ use crate::applog::report;
 use crate::jobs::{self, Counted};
 use crate::recording::KeepAwake;
 use crate::state::{self, App, Slot, emit, lock};
+use crate::stopwatch::Stopwatch;
 use crate::{export, os};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Local};
@@ -230,6 +231,14 @@ enum Part {
     Picture,
 }
 
+/// Of the sound, in seconds.
+#[derive(Clone, Copy, Debug, Default)]
+struct Heard {
+    seconds: f64,
+    /// To transcribe it all, without the time it waited for a recording to end.
+    took: f64,
+}
+
 /// What the work tells while it runs.
 struct Tell<'a> {
     /// How much of a half is done. False: stop.
@@ -239,21 +248,21 @@ struct Tell<'a> {
     playable: &'a (dyn Fn() + Sync),
 }
 
-/// Returns the length of the sound in seconds. When stopped it returns early, with an error or without.
-fn work(w: &Work, tell: &Tell) -> Result<f64> {
+/// When stopped it returns early, with an error or without.
+fn work(w: &Work, tell: &Tell) -> Result<Heard> {
     // The first failure is the reason; it stops the other half, which then fails for no reason of its own.
     let failure = Mutex::new(None);
     let go_on = |part, done| lock(&failure).is_none() && (tell.go_on)(part, done);
     let fail = |e| {
         lock(&failure).get_or_insert(e);
     };
-    let seconds = thread::scope(|s| {
+    let heard = thread::scope(|s| {
         s.spawn(|| caught(|| picture(w, &go_on, tell.playable)).unwrap_or_else(fail));
         caught(|| sound(w, &go_on, tell)).map_err(fail).unwrap_or_default()
     });
     match failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
         Some(e) => Err(e),
-        None => Ok(seconds),
+        None => Ok(heard),
     }
 }
 
@@ -261,18 +270,23 @@ fn caught<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err(anyhow!(tr!("Something went wrong while reading this file.", "Có lỗi khi đọc tệp này."))))
 }
 
-fn sound(w: &Work, go_on: &(dyn Fn(Part, f64) -> bool + Sync), tell: &Tell) -> Result<f64> {
+fn sound(w: &Work, go_on: &(dyn Fn(Part, f64) -> bool + Sync), tell: &Tell) -> Result<Heard> {
+    let mut watch = Stopwatch::start();
     let writes_copy = !w.media.video && w.copying == Copying::Convert;
     let copy = part(&w.media, &w.dir);
     let mut sound = w.media.sound(writes_copy.then_some(copy.as_path()))?;
     let audio = || {
-        if !go_on(Part::Sound, (sound.seconds() / w.media.duration).min(1.0)) {
+        // It waits in there while a meeting is recorded.
+        watch.pause();
+        let wanted = go_on(Part::Sound, (sound.seconds() / w.media.duration).min(1.0));
+        watch.go_on();
+        if !wanted {
             bail!("stopped");
         }
         sound.next()
     };
     asr::transcribe(&w.models, w.language, &w.glossary, audio, tell.segment)?;
-    let seconds = sound.seconds();
+    let heard = Heard { seconds: sound.seconds(), took: watch.seconds() };
     // Closes the copy.
     drop(sound);
     if writes_copy {
@@ -280,7 +294,7 @@ fn sound(w: &Work, go_on: &(dyn Fn(Part, f64) -> bool + Sync), tell: &Tell) -> R
         (tell.playable)();
     }
     go_on(Part::Sound, 1.0);
-    Ok(seconds)
+    Ok(heard)
 }
 
 /// The copy to play, and the screenshots of a video.
@@ -353,8 +367,8 @@ fn run(app: &AppHandle, w: &Work) {
             report("import", &e);
             ("failed", Some(format!("{e:#}")))
         }
-        Ok(seconds) => {
-            finish(app, w, seconds);
+        Ok(heard) => {
+            finish(app, w, heard);
             ("done", None)
         }
     };
@@ -369,14 +383,14 @@ fn run(app: &AppHandle, w: &Work) {
 }
 
 /// The same as when a recording ends.
-fn finish(app: &AppHandle, w: &Work, seconds: f64) {
+fn finish(app: &AppHandle, w: &Work, heard: Heard) {
     // The length in an audio file may be a guess.
-    if !w.media.video && seconds > 0.0
-        && let Err(e) = state::get(app).edit(app, &w.id, |m| m.duration_sec = seconds)
+    if !w.media.video && heard.seconds > 0.0
+        && let Err(e) = state::get(app).edit(app, &w.id, |m| m.duration_sec = heard.seconds)
     {
         report("length of a file", e);
     }
-    jobs::spawn_transcript(app.clone(), w.id.clone(), None, true);
+    jobs::spawn_transcript(app.clone(), w.id.clone(), None, true, move || heard.took);
     let (counted, app, id) = (Counted::new(app), app.clone(), w.id.clone());
     thread::spawn(move || {
         export::save_recording(&app, &id);
@@ -672,6 +686,22 @@ mod end_to_end {
         fs::write(part(&work.media, &work.dir), "in the way").unwrap();
         let error = super::work(&work, &Tell { go_on: &|_, _| true, segment: &quiet, playable: &|| {} }).unwrap_err();
         assert!(error.to_string().starts_with("Could not copy the file"), "{error:#}");
+    }
+
+    #[test]
+    fn waiting_for_a_recording_is_not_time_spent_on_the_transcript() {
+        let place = Place::new("took");
+        let path = place.make("short.wav", "", "");
+        let work = prepare(&place.app, &path, languages::find("en").unwrap()).unwrap();
+        let (since, waited) = (std::time::Instant::now(), AtomicUsize::new(0));
+        let go_on = |part, _| {
+            if matches!(part, Part::Sound) && waited.fetch_add(1, Ordering::SeqCst) == 0 {
+                thread::sleep(Duration::from_secs(3));
+            }
+            true
+        };
+        let heard = super::work(&work, &Tell { go_on: &go_on, segment: &|_| {}, playable: &|| {} }).unwrap();
+        assert!(heard.took > 0.0 && heard.took < since.elapsed().as_secs_f64() - 2.9, "{heard:?}");
     }
 
     /// `IMPORT=/a/file cargo test --release a_file_of_your_own -- --ignored --nocapture` under `/usr/bin/time -l`.

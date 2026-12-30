@@ -56,7 +56,7 @@ const NEW_ID: &str = "11111111-2222-4333-8444-555555555555";
 const OLD_ID: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const OK: &str = r#"echo '{"type":"result","is_error":false,"result":"xong","session_id":"11111111-2222-4333-8444-555555555555"}'"#;
 
-fn run_recap(fake: &Fake) -> (Result<()>, String) {
+fn run_recap(fake: &Fake) -> (Result<Run>, String) {
     let mut text = String::new();
     let result = recap(&fake.dir, Lang::Vi, None, false, "Supabase", &Cancel::default(), &mut |t| text.push_str(t));
     (result, text)
@@ -102,6 +102,54 @@ exit 1"#;
     assert!(error.contains("reached its usage limit") && error.contains("usage limit reached"), "{error}");
     assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "cũ");
     assert!(!fake.dir.join("claude.json").exists());
+}
+
+/// What a turn with `effort` in Claude Code's own record prints and leaves behind.
+fn measured(config: &Path, dir: &Path, message: &str, effort: &str) -> String {
+    let project = project(dir, config);
+    fs::create_dir_all(&project).unwrap();
+    let entry = format!(r#"{{"type":"assistant","effort":"{effort}","message":{{"id":"{message}"}}}}"#);
+    let record = project.join(format!("{NEW_ID}.jsonl"));
+    format!(
+        r#"echo '{{"type":"assistant","message":{{"id":"{message}","model":"claude-opus-5-6","content":[{{"type":"tool_use","id":"r1","name":"Read","input":{{"file_path":"shots/00-00-05.jpg"}}}}]}}}}'
+echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"r1"}}]}}}}'
+echo '{entry}' >> '{}'
+echo '{{"type":"result","is_error":false,"result":"xong","session_id":"{NEW_ID}","usage":{{"input_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3,"output_tokens":4}}}}'"#,
+        record.display()
+    )
+}
+
+#[test]
+fn a_recap_and_an_answer_say_what_they_were_made_with() {
+    let fake = Fake::new("measured", "");
+    let config = fake.root.join("config");
+    let before = std::env::var_os("CLAUDE_CONFIG_DIR");
+    // SAFETY: `fake` holds LOCK.
+    unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", &config) };
+    let script = |body: String| {
+        let path = fake.root.join("claude");
+        let head: String = fs::read_to_string(&path).unwrap().lines().take(3).map(|l| format!("{l}\n")).collect();
+        fs::write(&path, head + &body + "\n").unwrap();
+    };
+    script(format!("echo x > recap.md\n{}", measured(&config, &fake.dir, "m1", "medium")));
+    let recap = run_recap(&fake).0;
+    script(measured(&config, &fake.dir, "m2", "high"));
+    let (_send, answers) = std::sync::mpsc::channel();
+    let turn = Turn { text: "?", model: None, mode: "acceptEdits" };
+    let answer = chat(&fake.dir, Lang::Vi, false, &turn, &Control::default(), &answers, &mut |_| {});
+    // SAFETY: as above.
+    match before {
+        Some(value) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", value) },
+        None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
+    }
+    let run = |effort: &str| Run {
+        model: Some("claude-opus-5-6".into()),
+        effort: Some(effort.into()),
+        tokens: Some(Tokens { input: 1, cache_read: 2, cache_write: 3, output: 4 }),
+        screenshots: 1,
+    };
+    assert_eq!(recap.unwrap(), run("medium"));
+    assert_eq!(answer.unwrap(), ("xong".to_string(), run("high")));
 }
 
 #[test]
@@ -224,7 +272,7 @@ fn run_turn(fake: &Fake, control: &Control, mode: &str, answer: impl Fn(&Request
         }
         events.push(event);
     });
-    (result, events)
+    (result.map(|(text, _)| text), events)
 }
 
 fn ask(id: &str, tool: &str, input: &str) -> String {

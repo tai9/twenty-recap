@@ -17,6 +17,7 @@ mod quit;
 mod recording;
 mod setup;
 mod state;
+mod stopwatch;
 mod update;
 mod watch;
 

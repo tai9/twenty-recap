@@ -215,6 +215,7 @@ mod tests {
             media_kind: MediaKind::Video,
             imported_at: None,
             language: "vi".into(),
+            measured: Default::default(),
         }
     }
 
