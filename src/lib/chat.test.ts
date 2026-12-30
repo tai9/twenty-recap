@@ -26,5 +26,8 @@ it("formats names and sizes", () => {
 
 it("spells out characters that hide or reorder a command", () => {
   expect(showHidden("rm \u202Etxt.a\u200B")).toBe("rm [U+202E]txt.a[U+200B]");
+  for (const [hidden, code] of [["\u061C", "061C"], ["\u00AD", "00AD"], ["\u3164", "3164"], ["\u{E0041}", "E0041"], ["\r", "000D"]]) {
+    expect(showHidden(`a${hidden}b`)).toBe(`a[U+${code}]b`);
+  }
   expect(showHidden("ls\n\tViệc cần làm")).toBe("ls\n\tViệc cần làm");
 });

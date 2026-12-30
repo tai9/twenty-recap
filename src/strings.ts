@@ -221,7 +221,7 @@ export const t = {
     copyLink: (url: string) => `Sao chép link ${url}`,
     openFile: (name: string) => `Mở ${name}`,
     permissionTitle: (what: string) => `Claude xin phép: ${what}`,
-    permissionLong: (lines: number) => `Dài ${lines} dòng. Cuộn hết trước khi cho phép.`,
+    permissionLong: "Nội dung còn nữa. Cuộn đến cuối để cho phép.",
     allow: "Cho phép",
     allowAlways: "Luôn cho phép trong buổi này",
     deny: "Từ chối",
