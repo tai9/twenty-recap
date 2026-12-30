@@ -134,7 +134,15 @@ pub async fn delete_meeting(app: AppHandle, id: String) -> Reply<()> {
         if state.busy(&id) || (is_processing(status) && *lock(&state.transcribing) > 0) {
             bail!("Buổi này đang được xử lý, hãy đợi xong rồi xoá.");
         }
-        state::trash(&state.store.dir(&id)?)
+        let dir = state.store.dir(&id)?;
+        let traces = recap_claude::traces(&dir);
+        state::trash(&dir)?;
+        lock(&state.saves).remove(&id);
+        // The meeting is gone from the list by now, so what cannot be removed has to be said.
+        for trace in traces {
+            state::trash(&trace).context("Đã xoá cuộc họp, nhưng còn sót đoạn chat Claude giữ riêng")?;
+        }
+        Ok(())
     })
     .await
 }

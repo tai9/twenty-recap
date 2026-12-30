@@ -174,7 +174,8 @@ fn copy(meeting: &Path, to: &Path, with_recap: bool) -> Result<()> {
         found.push("recap.md".into());
         found.extend(files::snapshot(meeting).into_keys().filter(|f| f != Path::new("capture.log")));
     }
-    let shots = fs::read_dir(meeting.join("shots")).into_iter().flatten().flatten();
+    // Claude can write in the meeting folder: a link in place of `shots` must not bring in files from elsewhere.
+    let shots = Some(meeting.join("shots")).filter(|s| files::is_real_dir(s)).and_then(|s| fs::read_dir(s).ok()).into_iter().flatten().flatten();
     found.extend(shots.map(|e| Path::new("shots").join(e.file_name())));
     for file in found {
         let (from, to) = (meeting.join(&file), to.join(&file));
@@ -213,6 +214,24 @@ mod tests {
         assert_eq!(folder_name(&meeting("../..")), "2026-12-30 14-05 .._");
         assert_eq!(folder_name(&meeting(" ")), "2026-12-30 14-05");
         assert!(folder_name(&meeting(&"ệ".repeat(300))).len() < 240);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_meeting_brings_nothing_from_outside() {
+        let root = std::env::temp_dir().join(format!("recap-export-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["m", "secret", "to"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("secret/key"), "x").unwrap();
+        for name in ["shots", "out", "recap.md"] {
+            let target = if name == "recap.md" { "secret/key" } else { "secret" };
+            std::os::unix::fs::symlink(root.join(target), root.join("m").join(name)).unwrap();
+        }
+        copy(&root.join("m"), &root.join("to"), true).unwrap();
+        assert_eq!(fs::read_dir(root.join("to")).unwrap().count(), 0);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

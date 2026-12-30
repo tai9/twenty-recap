@@ -206,6 +206,36 @@ fn session_file(dir: &Path) -> Option<PathBuf> {
     Some(dir.parent()?.parent()?.join("sessions").join(name))
 }
 
+/// What runs for this meeting left outside its folder: Claude Code's own record of the conversation, the session id,
+/// and files the guard set aside. Deleting a meeting deletes these too.
+pub fn traces(dir: &Path) -> Vec<PathBuf> {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".claude")));
+    traces_in(dir, config.as_deref())
+}
+
+fn traces_in(dir: &Path, config: Option<&Path>) -> Vec<PathBuf> {
+    let (Some(name), Some(data)) = (dir.file_name().and_then(|n| n.to_str()), dir.parent().and_then(Path::parent)) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = session_file(dir).into_iter().collect();
+    found.push(data.join("quarantine").join(name));
+    let kept = format!("{name}-kept-");
+    let guards = fs::read_dir(data.join("guard")).into_iter().flatten().flatten();
+    found.extend(guards.filter(|e| e.file_name().to_str().is_some_and(|n| n == name || n.starts_with(&kept))).map(|e| e.path()));
+    if let Some(config) = config {
+        // Claude Code names a project after its folder, with a dash for everything but ASCII letters and digits.
+        let real = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let project: String = real
+            .to_string_lossy()
+            .encode_utf16()
+            .map(|c| char::from_u32(c.into()).filter(char::is_ascii_alphanumeric).unwrap_or('-'))
+            .collect();
+        found.push(config.join("projects").join(project));
+    }
+    found.retain(|p| fs::symlink_metadata(p).is_ok());
+    found
+}
+
 /// The id ends up on a command line, so nothing but a UUID is taken: not a flag, not anything with a space.
 fn is_uuid(id: &str) -> bool {
     id.len() == 36 && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
@@ -247,15 +277,48 @@ fn new_session_id() -> String {
 mod tests;
 
 #[cfg(test)]
+mod trace_tests {
+    use super::*;
+
+    #[test]
+    fn traces_are_those_of_this_meeting_only() {
+        let root = std::env::temp_dir().join(format!("recap-traces-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (dir, config) = (root.join("dữ liệu/meetings/2026-01-01_10-00-00"), root.join("config"));
+        fs::create_dir_all(&dir).unwrap();
+        let data = root.join("dữ liệu");
+        let real = dunce::canonicalize(&dir).unwrap();
+        let project: String = real.to_str().unwrap().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let mine = [
+            data.join("sessions/2026-01-01_10-00-00.json"),
+            data.join("quarantine/2026-01-01_10-00-00"),
+            data.join("guard/2026-01-01_10-00-00-kept-5"),
+            config.join("projects").join(&project),
+        ];
+        let others = [
+            data.join("sessions/2026-01-01_10-00-00_2.json"),
+            data.join("quarantine/2026-01-01_10-00-00_2"),
+            data.join("guard/2026-01-01_10-00-00_2-kept-5"),
+            config.join("projects").join(format!("{project}-2")),
+        ];
+        for path in mine.iter().chain(&others) {
+            fs::create_dir_all(path).unwrap();
+        }
+        assert_eq!(traces_in(&dir, Some(&config)), mine);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod link_tests {
     use super::*;
 
-    const FOLDER: &str = r"C:\Users\Nguyễn Tài\AppData\Roaming\com.twentylabs.recap\meetings\2026-12-29_21-33-05";
+    const FOLDER: &str = r"C:\Users\Nguyễn Hà\AppData\Roaming\com.twentylabs.recap\meetings\2026-12-29_21-33-05";
 
     #[test]
     fn a_windows_folder_is_percent_encoded() {
         let link = new_session_link(FOLDER, "Cuộc họp", usize::MAX);
-        assert!(link.starts_with("claude://code/new?folder=C%3A%5CUsers%5CNguy%E1%BB%85n%20T%C3%A0i%5CAppData%5C"), "{link}");
+        assert!(link.starts_with("claude://code/new?folder=C%3A%5CUsers%5CNguy%E1%BB%85n%20H%C3%A0%5CAppData%5C"), "{link}");
         assert!(link.is_ascii() && !link.contains(' ') && !link.contains('\\'), "{link}");
     }
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ChatAnswer, ChatQuestion, ChatRequest } from "../../api";
 import { Button, ErrorNote } from "../../components/ui";
-import { isSendKey } from "../../lib/chat";
+import { isSendKey, showHidden } from "../../lib/chat";
 import { errorText } from "../../lib/errors";
 import { t } from "../../strings";
 
@@ -30,11 +30,13 @@ export function RequestCard({ request, onAnswer }: { request: ChatRequest; onAns
     }
   };
 
+  const lines = request.kind === "permission" ? request.detail.split("\n").length : 0;
   return request.kind === "permission" ? (
     <Card title={t.chat.permissionTitle(request.title)} error={error}>
       {request.detail && (
-        <pre tabIndex={0} aria-label={request.title} className="scroll selectable mt-2 max-h-40 rounded-md bg-side p-2.5 font-mono text-xs leading-5 break-words whitespace-pre-wrap">{request.detail}</pre>
+        <pre tabIndex={0} aria-label={request.title} className="scroll selectable mt-2 max-h-56 rounded-md bg-side p-2.5 font-mono text-xs leading-5 break-words whitespace-pre-wrap">{showHidden(request.detail)}</pre>
       )}
+      {lines > 10 && <p className="mt-1 text-xs text-ink-2">{t.chat.permissionLong(lines)}</p>}
       <div className="mt-3 flex flex-wrap gap-2">
         <Button look="strong" disabled={busy} onClick={() => void answer({ kind: "permission", decision: "allow" })}>{t.chat.allow}</Button>
         <Button disabled={busy} onClick={() => void answer({ kind: "permission", decision: "deny" })}>{t.chat.deny}</Button>

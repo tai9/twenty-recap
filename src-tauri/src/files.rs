@@ -64,8 +64,9 @@ pub enum Open {
 }
 
 /// Documents and media that their default app only displays.
-const LAUNCHABLE: [&str; 22] = [
-    "csv", "tsv", "xlsx", "xls", "numbers", "docx", "doc", "pages", "pptx", "ppt", "key", "pdf", "txt", "md", "json",
+/// The old Office formats are left out: they can hold macros without saying so in their name.
+const LAUNCHABLE: [&str; 19] = [
+    "csv", "tsv", "xlsx", "numbers", "docx", "pages", "pptx", "key", "pdf", "txt", "md", "json",
     "png", "jpg", "jpeg", "gif", "webp", "mp4", "ics",
 ];
 
@@ -109,10 +110,18 @@ pub fn openable(dir: &Path, path: &Path) -> Result<Open> {
     Ok(if known && !executable { Open::Launch(file) } else { Open::Reveal(file) })
 }
 
+/// A folder, and not a link that leads out of the meeting.
+pub fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
 /// A path in `<dir>/attachments` under a safe version of `name` that is not taken.
 fn free_name(dir: &Path, name: &str) -> Result<PathBuf> {
     let folder = dir.join("attachments");
     fs::create_dir_all(&folder).context("Không tạo được thư mục đính kèm")?;
+    if !is_real_dir(&folder) {
+        bail!("Thư mục đính kèm của buổi họp này đã bị thay đổi.");
+    }
     let name: String = name.rsplit(['/', '\\']).find(|p| !p.trim().is_empty()).unwrap_or_default().chars().filter(|c| !c.is_control()).collect();
     let name = name.trim().trim_start_matches('.');
     let name = if cfg!(windows) { windows_name(name) } else { name.to_string() };
@@ -185,7 +194,7 @@ mod path_rules {
         fs::create_dir_all(&root).unwrap();
         for name in [
             "a.exe", "a.com", "a.bat", "a.cmd", "a.ps1", "a.vbs", "a.js", "a.jse", "a.wsf", "a.hta", "a.msi", "a.msix",
-            "a.scr", "a.lnk", "a.url", "a.reg", "a.cpl", "a.jar", "a.pif", "a.chm", "a.xlsm", "a.docm", "a.pdf.exe",
+            "a.scr", "a.lnk", "a.url", "a.reg", "a.cpl", "a.jar", "a.pif", "a.chm", "a.xlsm", "a.docm", "a.doc", "a.xls", "a.ppt", "a.pdf.exe",
         ] {
             fs::write(root.join(name), "x").unwrap();
             assert!(matches!(openable(&root, &root.join(name)).unwrap(), Open::Reveal(_)), "{name}");
