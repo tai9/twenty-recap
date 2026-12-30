@@ -100,8 +100,9 @@ fn rule(tool: &str, input: &Value) -> Option<String> {
     let key = match tool {
         "Bash" | "PowerShell" if input["dangerouslyDisableSandbox"] == true => return None,
         "Bash" | "PowerShell" => "command",
-        "Read" | "Write" | "Edit" => "file_path",
-        "NotebookEdit" => "notebook_path",
+        "Read" => "file_path",
+        // The content differs every time. Files of the meeting are free in "edits" mode.
+        "Write" | "Edit" | "NotebookEdit" => return None,
         "WebFetch" => "url",
         "WebSearch" | "ToolSearch" => return Some(tool.to_string()),
         // The same question to the same connector.
@@ -330,17 +331,19 @@ mod tests {
 
     #[test]
     fn always_is_limited_to_what_the_user_saw() {
-        let write = |path: &str| rule("Write", &json!({ "file_path": path, "content": "x" }));
-        assert!(write("/m/a.csv").is_some());
-        assert_eq!(write("/m/a.csv"), write("/m/a.csv"));
-        assert_ne!(write("/m/a.csv"), write("/Users/me/.zshrc"));
-        assert_ne!(write("/m/a.csv"), rule("Edit", &json!({ "file_path": "/m/a.csv" })));
+        let read = |path: &str| rule("Read", &json!({ "file_path": path }));
+        assert!(read("/m/a.csv").is_some());
+        assert_ne!(read("/m/a.csv"), read("/Users/me/.zshrc"));
+        // The next content would go unseen.
+        for tool in ["Write", "Edit", "NotebookEdit"] {
+            assert_eq!(rule(tool, &json!({ "file_path": "/m/a.csv", "notebook_path": "/m/a.ipynb", "content": "x" })), None);
+        }
         assert_ne!(rule("WebFetch", &json!({ "url": "https://a.com" })), rule("WebFetch", &json!({ "url": "https://b.com" })));
         // Nothing to pin the choice to, an unknown tool, or a command that leaves the sandbox: ask every time.
         let search = |q: &str| rule("mcp__claude_ai_Gmail__search_threads", &json!({ "query": q }));
         assert!(search("a").is_some());
         assert_ne!(search("a"), search("b"));
-        assert_eq!(rule("Write", &json!({})), None);
+        assert_eq!(rule("Read", &json!({})), None);
         assert_eq!(rule("Task", &json!({ "prompt": "x" })), None);
         assert_eq!(rule("Bash", &json!({ "command": "ls", "dangerouslyDisableSandbox": true })), None);
     }

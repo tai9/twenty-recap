@@ -544,7 +544,7 @@ fn only_reading_connector_tools_can_be_always_allowed() {
         ("mcp__x__getaway", false),
         ("mcp__x__send-search", false),
         ("WebSearch", true),
-        ("Write", false), // no path to pin it to
+        ("Write", false), // the next content would not have been seen
     ];
     // Each tool is asked twice and answered "always" both times: only a remembered one is asked once.
     let body: Vec<String> =

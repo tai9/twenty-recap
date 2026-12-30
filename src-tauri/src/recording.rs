@@ -1,6 +1,6 @@
 //! Starting, stopping and discarding the one recording that can run at a time.
 use crate::applog::report;
-use crate::jobs;
+use crate::{export, jobs};
 use crate::logic::level;
 use crate::state::{self, App, Slot, emit, lock};
 use anyhow::{Context, Result, anyhow, bail};
@@ -239,7 +239,13 @@ pub fn close(app: &AppHandle, only: Option<&str>, recap: bool) -> Result<Meeting
     if let Err(e) = &stopped {
         report("recorder stop", e);
     }
-    jobs::spawn_transcript(app.clone(), id, transcriber, recap);
+    jobs::spawn_transcript(app.clone(), id.clone(), transcriber, recap);
+    let (counted, copying) = (jobs::Counted::new(app), app.clone());
+    // On its own: a slow disk must not hold up the recap.
+    thread::spawn(move || {
+        export::save_recording(&copying, &id);
+        drop(counted);
+    });
     set_slot(&state, Slot::Idle);
     saved
 }

@@ -125,6 +125,8 @@ pub struct Settings {
     /// The last choices made in the chat.
     pub chat_model: ChatModel,
     pub chat_mode: ChatMode,
+    /// Every recording is also copied here. None until the user picks a folder.
+    pub save_folder: Option<String>,
 }
 
 impl Default for Settings {
@@ -134,6 +136,7 @@ impl Default for Settings {
             video_retention_days: 14,
             chat_model: ChatModel::default(),
             chat_mode: ChatMode::default(),
+            save_folder: None,
         }
     }
 }

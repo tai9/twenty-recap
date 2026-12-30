@@ -8,4 +8,4 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
-tinyasr = { git = "https://github.com/tai9/tinyasr", branch = "lib" }
+tinyasr = { git = "https://github.com/tai9/tinyasr", rev = "8fbb8ee8c2c69d85dacce767678fc76774cffce2" }

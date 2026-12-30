@@ -9,6 +9,7 @@ const PATHS = {
   external: "M11 4h5v5M16 4l-7 7M14 12v4H4V6h4",
   attach: "m15.5 9.5-5.8 5.8a3.3 3.3 0 0 1-4.7-4.7l6.2-6.2a2.2 2.2 0 0 1 3.1 3.1l-6 6a1.1 1.1 0 0 1-1.6-1.6l5.3-5.2",
   file: "M5 3h6.5L15 6.5V17H5zM11 3v4h4",
+  folder: "M2.5 5h5l2 2h8v9h-15zM10 9.5v4M8 11.7l2 2 2-2",
   chevron: "m6 8 4 4 4-4",
   down: "M10 4v11.5M5 11l5 5 5-5",
 } as const;

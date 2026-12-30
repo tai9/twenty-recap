@@ -2,7 +2,7 @@
 use crate::logic::{is_processing, open_with_fallback};
 use crate::state::{self, lock};
 use crate::applog::report;
-use crate::{chat, files, jobs, os, recording, setup, watch};
+use crate::{chat, export, files, jobs, os, recording, setup, watch};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use recap_capture::{Display, Kind, Permission};
@@ -94,6 +94,7 @@ pub struct Detail {
     chat_requests: Vec<recap_claude::Request>,
     chat_steps: Vec<ChatStep>,
     chat_text: String,
+    saved: Option<export::Saved>,
 }
 
 #[tauri::command]
@@ -110,7 +111,9 @@ pub async fn get_meeting(app: AppHandle, id: String) -> Reply<Detail> {
             .get(&id)
             .map(|l| (l.requests.clone(), l.steps.clone(), l.text.clone()))
             .unwrap_or_default();
-        Ok(Detail { meeting, chat_requests, chat_steps, chat_text })
+        // Not waited for: a large video may be on its way to a slow disk.
+        let saved = state.saves.try_lock().ok().and_then(|s| s.get(&id).cloned());
+        Ok(Detail { meeting, chat_requests, chat_steps, chat_text, saved })
     })
     .await
 }
@@ -131,7 +134,15 @@ pub async fn delete_meeting(app: AppHandle, id: String) -> Reply<()> {
         if state.busy(&id) || (is_processing(status) && *lock(&state.transcribing) > 0) {
             bail!("Buổi này đang được xử lý, hãy đợi xong rồi xoá.");
         }
-        state::trash(&state.store.dir(&id)?)
+        let dir = state.store.dir(&id)?;
+        let traces = recap_claude::traces(&dir);
+        state::trash(&dir)?;
+        lock(&state.saves).remove(&id);
+        // The meeting is gone from the list by now, so what cannot be removed has to be said.
+        for trace in traces {
+            state::trash(&trace).context("Đã xoá cuộc họp, nhưng còn sót đoạn chat Claude giữ riêng")?;
+        }
+        Ok(())
     })
     .await
 }
@@ -141,6 +152,27 @@ pub async fn reveal_meeting(app: AppHandle, id: String) -> Reply<()> {
     blocking(move || {
         let dir = state::get(&app).store.dir(&id)?;
         os::reveal(&dir)
+    })
+    .await
+}
+
+/// Copies the meeting to the remembered folder, asking for one first if needed. False when cancelled.
+#[tauri::command]
+pub async fn save_meeting(app: AppHandle, id: String) -> Reply<bool> {
+    blocking(move || export::save(&app, &id)).await
+}
+
+/// Picks the folder that recordings are copied to. None when cancelled.
+#[tauri::command]
+pub async fn pick_save_folder(app: AppHandle) -> Reply<Option<std::path::PathBuf>> {
+    blocking(move || export::pick_folder(&app)).await
+}
+
+#[tauri::command]
+pub async fn reveal_saved(app: AppHandle, id: String) -> Reply<()> {
+    blocking(move || {
+        let path = lock(&state::get(&app).saves).get(&id).map(|s| s.path.clone()).filter(|p| p.is_dir());
+        os::reveal(&path.context("Không còn thấy thư mục đã lưu.")?)
     })
     .await
 }

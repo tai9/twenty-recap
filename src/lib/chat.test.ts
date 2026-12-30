@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { baseName, formatBytes, joinStream, putStep } from "./chat";
+import { baseName, formatBytes, joinStream, putStep, showHidden } from "./chat";
 
 describe("joinStream", () => {
   it("does not repeat words that are in both the snapshot and the stream", () => {
@@ -17,9 +17,14 @@ it("updates a step in place", () => {
 });
 
 it("formats names and sizes", () => {
-  expect(baseName("/Users/tai/a b.xlsx")).toBe("a b.xlsx");
-  expect(baseName("C:\\Users\\tai\\a.pdf")).toBe("a.pdf");
+  expect(baseName("/Users/an/a b.xlsx")).toBe("a b.xlsx");
+  expect(baseName("C:\\Users\\an\\a.pdf")).toBe("a.pdf");
   expect(formatBytes(640)).toBe("640 B");
   expect(formatBytes(8640)).toBe("8,6 KB");
   expect(formatBytes(2_500_000)).toBe("2,5 MB");
+});
+
+it("spells out characters that hide or reorder a command", () => {
+  expect(showHidden("rm \u202Etxt.a\u200B")).toBe("rm [U+202E]txt.a[U+200B]");
+  expect(showHidden("ls\n\tViệc cần làm")).toBe("ls\n\tViệc cần làm");
 });

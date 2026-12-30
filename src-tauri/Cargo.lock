@@ -2559,7 +2559,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "recap-capture"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "jpeg-encoder",
@@ -2570,9 +2570,10 @@ dependencies = [
 
 [[package]]
 name = "recap-claude"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
+ "dunce",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
@@ -2580,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "recap-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3594,7 +3595,7 @@ dependencies = [
 [[package]]
 name = "tinyasr"
 version = "0.1.0"
-source = "git+https://github.com/tai9/tinyasr?branch=lib#8fbb8ee8c2c69d85dacce767678fc76774cffce2"
+source = "git+https://github.com/tai9/tinyasr?rev=8fbb8ee8c2c69d85dacce767678fc76774cffce2#8fbb8ee8c2c69d85dacce767678fc76774cffce2"
 
 [[package]]
 name = "tinystr"
@@ -3801,7 +3802,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "twenty-recap"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

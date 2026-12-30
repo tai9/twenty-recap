@@ -108,6 +108,14 @@ export type ChatAnswer =
   /** Question text -> chosen label(s) joined by ", ", or free text. */
   | { kind: "question"; answers: Record<string, string> };
 
+/** The last copy saved to a folder of the user's choice while the app runs. */
+export interface SavedCopy {
+  path: string;
+  /** The transcript or the recap is still being written; it is added when done. */
+  pending: boolean;
+  error: string | null;
+}
+
 export interface MeetingDetail extends Meeting {
   segments: Segment[];
   /** Markdown. Has timestamps such as [12:40] or [1:02:40] and images such as ![](shots/00-18-22.jpg). */
@@ -121,6 +129,7 @@ export interface MeetingDetail extends Meeting {
   chatRequests: ChatRequest[];
   chatSteps: ChatStep[];
   chatText: string;
+  saved: SavedCopy | null;
 }
 
 export interface Display {
@@ -160,6 +169,8 @@ export interface Settings {
   /** Last used in the chat. */
   chatModel: ChatModel;
   chatMode: ChatMode;
+  /** Every recording is also copied here; null: only kept in the app. */
+  saveFolder: string | null;
 }
 
 export interface Events {
@@ -198,6 +209,11 @@ export interface Api {
   /** Moves the folder to the Trash. */
   deleteMeeting(id: string): Promise<void>;
   revealMeeting(id: string): Promise<void>;
+  /** Copies the video, transcript, recap and files to the remembered folder; asks when there is none yet. False when cancelled. */
+  saveMeeting(id: string): Promise<boolean>;
+  /** Asks for the folder recordings are copied to and remembers it. Null when cancelled. */
+  pickSaveFolder(): Promise<string | null>;
+  revealSaved(id: string): Promise<void>;
 
   /** Writes the recap again from the transcript. */
   runRecap(id: string): Promise<void>;
