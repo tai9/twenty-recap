@@ -17,7 +17,7 @@ use serde_json::json;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 use tauri::AppHandle;
@@ -83,18 +83,12 @@ pub fn start(app: &AppHandle, path: &Path, language: &str) -> Result<Meeting> {
     let state = state::get(app);
     let language = languages::find(language)?;
     state.models.require(language)?;
-    if !matches!(*lock(&state.recording), Slot::Idle) {
-        bail!(tr!("A meeting is being recorded. Import the file when it is over.", "Đang ghi một buổi họp. Hãy nhập tệp sau khi ghi xong."));
-    }
-    {
-        let mut slot = lock(&state.import);
-        if slot.is_some() {
-            bail!(tr!("Another file is being imported. Wait for it to finish, or cancel it.", "Đang nhập một tệp khác. Hãy đợi xong hoặc huỷ."));
-        }
-        *slot = Some(Import { meeting_id: String::new(), fraction: 0.0, paused: false, cancelled: false, parts: [0.0; 2] });
-    }
-    // Until the end of the import: quitting waits for it, and nobody deletes the meeting.
-    let counted = Counted::new(app);
+    // Until the end of the import: quitting waits for it, and nobody deletes the meeting. An update sees the import in its
+    // slot, from before the file is looked at.
+    let counted = {
+        let _open = enter(&state)?;
+        Counted::new(app)
+    };
     let prepared = prepare(&state, path, language).and_then(|work| {
         let meeting = state.store.get(&work.id)?;
         Ok((work, meeting))
@@ -116,6 +110,20 @@ pub fn start(app: &AppHandle, path: &Path, language: &str) -> Result<Meeting> {
         drop(counted);
     });
     Ok(meeting)
+}
+
+/// Takes the slot. An update cannot begin as long as the result is held, and later because of the slot.
+fn enter(state: &App) -> Result<MutexGuard<'_, bool>> {
+    let open = state.begin_work()?;
+    if !matches!(*lock(&state.recording), Slot::Idle) {
+        bail!(tr!("A meeting is being recorded. Import the file when it is over.", "Đang ghi một buổi họp. Hãy nhập tệp sau khi ghi xong."));
+    }
+    let mut slot = lock(&state.import);
+    if slot.is_some() {
+        bail!(tr!("Another file is being imported. Wait for it to finish, or cancel it.", "Đang nhập một tệp khác. Hãy đợi xong hoặc huỷ."));
+    }
+    *slot = Some(Import { meeting_id: String::new(), fraction: 0.0, paused: false, cancelled: false, parts: [0.0; 2] });
+    Ok(open)
 }
 
 fn release(state: &App) {
@@ -379,21 +387,27 @@ fn finish(app: &AppHandle, w: &Work, seconds: f64) {
 /// Takes note of the progress. Waits while a meeting is being recorded: that one cannot be done again.
 fn go_on(app: &AppHandle, part: Part, done: f64) -> bool {
     let state = state::get(app);
-    loop {
-        let recording = !matches!(*lock(&state.recording), Slot::Idle);
-        let told = {
-            let mut slot = lock(&state.import);
-            let Some(import) = slot.as_mut().filter(|i| !i.cancelled) else { return false };
-            advance(import, part, done, recording).then(|| import.clone())
-        };
+    while let Some((wait, told)) = note(&state, part, done) {
         if let Some(import) = told {
             emit(app, "import:progress", &import);
         }
-        if !recording {
+        if !wait {
             return true;
         }
         thread::sleep(Duration::from_millis(200));
     }
+    false
+}
+
+/// Whether to wait, and the progress if there is something new to show. None: stop.
+fn note(state: &App, part: Part, done: f64) -> Option<(bool, Option<Import>)> {
+    // Going on after a pause is a start like any other.
+    let paused = lock(&state.import).as_ref().is_some_and(|i| i.paused);
+    let open = if paused { state.begin_work().ok() } else { None };
+    let wait = paused && open.is_none() || !matches!(*lock(&state.recording), Slot::Idle);
+    let mut slot = lock(&state.import);
+    let import = slot.as_mut().filter(|i| !i.cancelled)?;
+    Some((wait, advance(import, part, done, wait).then(|| import.clone())))
 }
 
 /// Tells whether the user would see a difference.
@@ -412,6 +426,7 @@ fn advance(import: &mut Import, part: Part, done: f64, paused: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use recap_core::store::Store;
 
     #[test]
     fn the_title_is_the_files_name_without_its_clutter() {
@@ -422,6 +437,65 @@ mod tests {
         assert_eq!(title("___.mp3"), None);
         assert_eq!(title(&"ệ".repeat(80)).unwrap().chars().count(), 80);
         assert_eq!(title(&"a ".repeat(100)).unwrap().chars().count(), 119);
+    }
+
+    #[test]
+    fn an_import_and_an_update_wait_for_each_other() {
+        let root = std::env::temp_dir().join(format!("recap-import-update-{}", std::process::id()));
+        let app = App::new(Store::open(&root).unwrap(), root.clone(), ModelFolders { bundled: root.clone(), downloaded: root.clone() });
+        let refused = |what: &str| {
+            let reason = app.close_for_update().unwrap_or_default();
+            assert!(reason.contains(what), "{what}: {reason}");
+        };
+        // While the file is looked at, long before there is a meeting.
+        drop(enter(&app).unwrap());
+        refused("being imported");
+        assert!(enter(&app).is_err(), "one at a time");
+        // While it waits for a recording, and between that and going on.
+        *lock(&app.recording) = Slot::Starting;
+        assert!(note(&app, Part::Sound, 0.1).unwrap().0);
+        refused("being imported");
+        *lock(&app.recording) = Slot::Idle;
+        refused("being imported");
+        assert!(!note(&app, Part::Sound, 0.1).unwrap().0);
+        assert!(!lock(&app.import).as_ref().unwrap().paused);
+        release(&app);
+
+        *lock(&app.recording) = Slot::Starting;
+        assert!(enter(&app).is_err() && lock(&app.import).is_none(), "not during a recording");
+        *lock(&app.recording) = Slot::Idle;
+        assert_eq!(app.close_for_update(), None);
+        assert!(enter(&app).is_err() && lock(&app.import).is_none());
+        // Cannot happen as long as an update waits for the import; it would stay paused.
+        *lock(&app.import) = Some(Import { meeting_id: "a".into(), fraction: 0.0, paused: true, cancelled: false, parts: [0.0; 2] });
+        assert!(note(&app, Part::Sound, 0.1).unwrap().0);
+        app.reopen();
+        assert!(!note(&app, Part::Sound, 0.1).unwrap().0);
+        lock(&app.import).as_mut().unwrap().cancelled = true;
+        assert!(note(&app, Part::Sound, 0.1).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Whoever comes first wins, and never both.
+    #[test]
+    fn an_import_and_an_update_never_begin_together() {
+        let root = std::env::temp_dir().join(format!("recap-import-race-{}", std::process::id()));
+        let app = App::new(Store::open(&root).unwrap(), root.clone(), ModelFolders { bundled: root.clone(), downloaded: root.clone() });
+        for _ in 0..500 {
+            let start = std::sync::Barrier::new(2);
+            let (closed, entered) = thread::scope(|s| {
+                let work = s.spawn(|| {
+                    start.wait();
+                    enter(&app).is_ok()
+                });
+                start.wait();
+                (app.close_for_update().is_none(), work.join().unwrap())
+            });
+            assert!(closed != entered, "closed {closed}, entered {entered}");
+            release(&app);
+            app.reopen();
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn media(plays: bool, video: bool, bytes: u64, hours: f64) -> Media {
