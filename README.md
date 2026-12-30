@@ -60,14 +60,12 @@ so it works with Zoom, Meet, Teams, or anything else that plays on your computer
 
 ## How it works
 
-```mermaid
-flowchart TD
-  A[Screen, microphone, system sound] --> B[Video and screenshots]
-  A --> C[Transcript, made on your computer]
-  B -->|screenshots| D[Claude Code, your account]
-  C --> D
-  D --> E[Minutes, chat, exported files]
-```
+| | Step | Where it runs |
+| --- | --- | --- |
+| **1** | Screen, microphone and system sound become a video, with a screenshot whenever the picture changes. | Your computer |
+| **2** | Speech becomes a transcript while you talk. | Your computer |
+| **3** | Claude reads the transcript and the screenshots it needs, and writes the minutes. | Claude Code, your account |
+| **4** | You read, ask, correct and export. | Claude Code, your account |
 
 Speech recognition is [tinyasr](https://github.com/dkaraush/tinyasr), a 35 MB model that runs on the CPU. The minutes and
 the chat run through [Claude Code](https://claude.com/claude-code) on your machine, signed in with your account. There is
