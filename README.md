@@ -25,7 +25,7 @@
 
 ---
 
-No bot joins your call. Nobody has to install anything. Twenty Recap records what is on your screen and what you hear,
+No bot joins your call, and the others do not have to install anything. Twenty Recap records what is on your screen and what you hear,
 so it works with Zoom, Meet, Teams, or anything else that plays on your computer.
 
 > [!NOTE]
@@ -61,12 +61,12 @@ so it works with Zoom, Meet, Teams, or anything else that plays on your computer
 ## How it works
 
 ```mermaid
-flowchart LR
-  A[Screen, mic,<br>system sound] --> B[Video and<br>screenshots]
-  A --> C[Transcript<br>on your computer]
-  B -- screenshots --> D[Claude Code,<br>your account]
+flowchart TD
+  A[Screen, microphone, system sound] --> B[Video and screenshots]
+  A --> C[Transcript, made on your computer]
+  B -->|screenshots| D[Claude Code, your account]
   C --> D
-  D --> E[Minutes, chat,<br>exported files]
+  D --> E[Minutes, chat, exported files]
 ```
 
 Speech recognition is [tinyasr](https://github.com/dkaraush/tinyasr), a 35 MB model that runs on the CPU. The minutes and
