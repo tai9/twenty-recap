@@ -224,3 +224,48 @@ fn a_webm_or_mkv_is_named_whatever_it_is_called() {
         assert!(error.contains("WebM and MKV") && error.contains("Convert it to MP4"), "{error}");
     }
 }
+#[test]
+fn silence_noted_as_one_long_packet_keeps_its_length() {
+    let dir = Dir::new("gaps");
+    // The tone from 4 s to 6 s, without the packets in some of the silence around it.
+    let make = |name: &str, drop: &str| dir.make(name, &format!("{SLIDES} {TONE} -pix_fmt yuv420p -c:v libx264 -c:a aac -bsf:a noise=drop='{}'", drop.replace(',', "\\,")));
+    for (name, drop) in [
+        ("one.mp4", "between(pts*tb,1,3)"),
+        ("one.mov", "between(pts*tb,1,3)"),
+        ("many.mp4", "lt(mod(pts*tb,1),0.4)*gt(pts*tb,0.5)*(lt(pts*tb,3.5)+gt(pts*tb,6.5))"),
+        ("after.mp4", "between(pts*tb,7,9)"),
+    ] {
+        let copy = dir.0.join(format!("{name}.m4a"));
+        let mut sound = Media::open(&make(name, drop)).unwrap().sound(Some(&copy)).unwrap();
+        let mut pcm = Vec::new();
+        while let Some(piece) = sound.next().unwrap() { pcm.extend(piece) }
+        sound.finish().unwrap();
+        assert!(pcm.len().abs_diff(160_000) < 3_200, "{name}: {}", pcm.len());
+        assert!(rms(&pcm, 0.0, 3.85) < 0.005 && rms(&pcm, 4.1, 5.9) > 0.05 && rms(&pcm, 6.15, 9.8) < 0.005, "{name}");
+        assert!(rms(&hear(Media::open(&copy).unwrap().sound(None).unwrap()), 4.1, 5.9) > 0.05, "{name}");
+    }
+}
+
+#[test]
+fn a_long_silence_comes_in_pieces() {
+    let dir = Dir::new("long-gap");
+    let path = dir.make("a.m4a", "-f lavfi -i sine=f=440:r=48000:d=400 -c:a aac -bsf:a noise=drop='between(pts*tb\\,5\\,395)'");
+    // Checks the size of each.
+    let pcm = hear(Media::open(&path).unwrap().sound(None).unwrap());
+    assert!(pcm.len().abs_diff(6_400_000) < 3_200 && rms(&pcm, 6.0, 394.0) < 0.005 && rms(&pcm, 395.5, 399.5) > 0.05, "{}", pcm.len());
+}
+
+#[test]
+fn the_copy_of_a_file_with_a_torn_end_can_be_played() {
+    let dir = Dir::new("torn");
+    let path = dir.make("a.mov", "-f lavfi -i anoisesrc=d=600:a=0.1:r=48000 -c:a pcm_s16le -movflags +faststart");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &bytes[..bytes.len() - 100]).unwrap();
+    let copy = dir.0.join("copy.m4a");
+    let mut sound = Media::open(&path).unwrap().sound(Some(&copy)).unwrap();
+    while sound.next().unwrap().is_some() {}
+    let heard = sound.seconds();
+    sound.finish().unwrap();
+    let copied = Media::open(&copy).unwrap();
+    assert!((588.0..599.99).contains(&heard) && copied.plays && (copied.duration - heard).abs() < 0.5, "{heard} {copied:?}");
+}

@@ -29,5 +29,6 @@ pub mod media {
     impl Sound {
         pub fn open(_: &Path, _: Option<&Path>) -> Result<Sound> { bail!(message()) }
         pub fn next(&mut self) -> Result<Option<Vec<f32>>> { bail!(message()) }
+        pub fn finish(&mut self) -> Result<()> { bail!(message()) }
     }
 }

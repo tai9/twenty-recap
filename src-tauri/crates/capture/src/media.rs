@@ -197,6 +197,11 @@ impl Sound {
         }
     }
 
+    /// Closes the copy, also when the end of the file was damaged. Without this it may not be playable.
+    pub fn finish(mut self) -> Result<()> {
+        self.inner.finish()
+    }
+
     /// Of sound given out so far.
     pub fn seconds(&self) -> f64 {
         self.given as f64 / 16_000.0

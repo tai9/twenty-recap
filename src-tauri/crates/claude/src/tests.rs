@@ -58,7 +58,7 @@ const OK: &str = r#"echo '{"type":"result","is_error":false,"result":"xong","ses
 
 fn run_recap(fake: &Fake) -> (Result<Run>, String) {
     let mut text = String::new();
-    let result = recap(&fake.dir, Lang::Vi, None, false, "Supabase", Wish::default(), &Cancel::default(), &mut |t| text.push_str(t));
+    let result = recap(&fake.dir, Lang::Vi, None, false, "Supabase", Wish::default(), &Cancel::default(), &mut || {}, &mut |t| text.push_str(t));
     (result, text)
 }
 
@@ -159,7 +159,7 @@ const SONNET_LOW: Wish = Wish { model: Some("sonnet"), effort: Some("low") };
 fn wished(name: &str, wish: Wish, refusal: &str) -> (Fake, Result<Run>) {
     let fake = Fake::new(name, &format!("case \"$*\" in *--model*|*--effort*) {refusal} ;; esac\nprintf new > recap.md\n{OK}"));
     fs::write(fake.dir.join("recap.md"), "old").unwrap();
-    let result = recap(&fake.dir, Lang::En, None, false, "", wish, &Cancel::default(), &mut |_| {});
+    let result = recap(&fake.dir, Lang::En, None, false, "", wish, &Cancel::default(), &mut || fs::write(fake.root.join("again"), "x").unwrap(), &mut |_| {});
     assert!(!kept_recap(&fake.dir).unwrap().exists(), "the copy is only for a run");
     (fake, result)
 }
@@ -198,6 +198,7 @@ fn a_choice_that_is_refused_is_dropped_and_said() {
         let said = result.unwrap().note.unwrap();
         assert!(said.contains(note), "{said}");
         assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "new");
+        assert_eq!(fake.read("again"), "x");
         let args = fake.read("args");
         let runs: Vec<&str> = args.lines().collect();
         assert!(runs.len() == 2 && runs[0].contains("--model") && !runs[1].contains("--model") && !runs[1].contains("--effort"), "{args}");
@@ -214,6 +215,7 @@ fn any_other_trouble_does_not_start_a_second_run() {
         let (fake, result) = wished("trouble", SONNET_LOW, &format!(r#"printf half > recap.md; echo '{{"type":"result","is_error":true,"api_error_status":{status},"result":"{text}"}}'; exit 1"#));
         assert!(result.is_err());
         assert_eq!(fake.read("args").lines().count(), 1, "{text}");
+        assert!(!fake.root.join("again").exists());
         assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "old");
     }
     let (fake, result) = wished("trouble-offline", SONNET_LOW, "echo 'getaddrinfo ENOTFOUND api.anthropic.com' >&2; exit 1");
@@ -247,7 +249,7 @@ fn stopping_the_second_run_also_brings_the_old_recap_back() {
     fs::write(fake.dir.join("recap.md"), "old").unwrap();
     let cancel = Cancel::default();
     let other = cancel.clone();
-    let error = recap(&fake.dir, Lang::En, None, false, "", SONNET_LOW, &cancel, &mut |_| other.cancel()).unwrap_err();
+    let error = recap(&fake.dir, Lang::En, None, false, "", SONNET_LOW, &cancel, &mut || {}, &mut |_| other.cancel()).unwrap_err();
     assert_eq!(error.to_string(), "Stopped");
     assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "old");
 }
@@ -259,14 +261,68 @@ fn the_old_recap_outlives_the_app() {
     fs::write(fake.dir.join("recap.md"), "old").unwrap();
     run_recap(&fake).0.unwrap();
     assert_eq!(fake.read("seen"), "old");
-    assert!(!put_back_recap(&fake.dir), "nothing to put back after a run that ended");
+    assert!(!put_back_recap(&fake.dir).unwrap(), "nothing to put back after a run that ended");
     assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "half");
 
     keep_recap(&fake.dir, b"old").unwrap();
     assert!(traces(&fake.dir).contains(&kept_recap(&fake.dir).unwrap()), "goes with the meeting");
-    assert!(put_back_recap(&fake.dir));
+    assert!(put_back_recap(&fake.dir).unwrap());
     assert_eq!(fake.read(&format!("{MEETING}/recap.md")), "old");
-    assert!(!put_back_recap(&fake.dir));
+    assert!(!put_back_recap(&fake.dir).unwrap());
+}
+
+/// The run fails and leaves a `recap.md` that nothing can replace.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_kept_recap_is_never_replaced_by_what_a_failed_restore_left() {
+    let fake = Fake::new("stuck", "printf half > recap.md; chflags uchg recap.md; exit 1");
+    let recap = fake.dir.join("recap.md");
+    let kept = || fs::read_to_string(kept_recap(&fake.dir).unwrap()).unwrap_or_default();
+    fs::write(&recap, "old").unwrap();
+    for _ in 0..2 {
+        // The second time it is not even tried: the old one has to be back first.
+        let error = format!("{:#}", run_recap(&fake).0.unwrap_err());
+        assert!(error.starts_with("Could not restore the earlier recap"), "{error}");
+        assert_eq!((fs::read_to_string(&recap).unwrap().as_str(), kept().as_str()), ("half", "old"));
+        assert_eq!(fake.read("args").lines().count(), 1);
+    }
+    std::process::Command::new("chflags").arg("nouchg").arg(&recap).status().unwrap();
+    fs::write(fake.root.join("claude"), "#!/bin/sh\ncat recap.md > ../seen\nprintf half > recap.md\nexit 1\n").unwrap();
+    run_recap(&fake).0.unwrap_err();
+    assert_eq!(fake.read("seen"), "old", "put back before the run");
+    assert_eq!((fs::read_to_string(&recap).unwrap().as_str(), kept().as_str()), ("old", ""));
+    // Something that is no file at all is in its place.
+    fs::write(fake.root.join("claude"), "#!/bin/sh\nrm recap.md\nmkdir recap.md\nexit 1\n").unwrap();
+    run_recap(&fake).0.unwrap_err();
+    assert_eq!(fs::read_to_string(&recap).unwrap(), "old");
+}
+
+/// `hdiutil create -size 30m -fs APFS -volname full /tmp/full.dmg`, attach it, then `FULL=/Volumes/full`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs FULL, a small volume"]
+fn a_full_disk_does_not_cost_the_old_recap() {
+    let full = PathBuf::from(std::env::var_os("FULL").unwrap());
+    // Holds LOCK and is the CLI; the meeting is on the small disk. It writes 100 MB at most, in case FULL is not small.
+    let fake = Fake::new("full", "printf half > recap.md\nhead -c 100000000 /dev/zero > ../../fill 2>/dev/null\nhead -c 1000000 /dev/zero >> recap.md 2>/dev/null\nexit 1");
+    let dir = full.join("meetings").join(MEETING);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("transcript.md"), "[00:01] a\n").unwrap();
+    let old = "An old recap. ".repeat(5_000);
+    fs::write(dir.join("recap.md"), &old).unwrap();
+    let run = || format!("{:#}", recap(&dir, Lang::En, None, false, "", Wish::default(), &Cancel::default(), &mut || {}, &mut |_| {}).unwrap_err());
+    for _ in 0..2 {
+        println!("{}", run());
+        assert!(fs::write(full.join("more"), vec![1; 100_000]).is_err(), "the disk is not full");
+        let recap = fs::read_to_string(dir.join("recap.md")).unwrap();
+        let kept = fs::read_to_string(kept_recap(&dir).unwrap()).unwrap_or_default();
+        println!("recap.md {} bytes, kept {} bytes", recap.len(), kept.len());
+        assert!(recap == old || kept == old);
+    }
+    drop(fake);
+    fs::remove_file(full.join("fill")).unwrap();
+    put_back_recap(&dir).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("recap.md")).unwrap(), old);
 }
 
 #[test]
@@ -293,7 +349,7 @@ fn cancel_kills_the_process() {
     let cancel = Cancel::default();
     let other = cancel.clone();
     let started = Instant::now();
-    let error = recap(&fake.dir, Lang::Vi, None, false, "", Wish::default(), &cancel, &mut |_| other.cancel()).unwrap_err().to_string();
+    let error = recap(&fake.dir, Lang::Vi, None, false, "", Wish::default(), &cancel, &mut || {}, &mut |_| other.cancel()).unwrap_err().to_string();
     assert_eq!(error, "Stopped");
     assert!(started.elapsed() < Duration::from_secs(10));
     let pid = fake.read("pid");
@@ -670,7 +726,7 @@ fn a_cancelled_recap_run_is_cleaned_up_too() {
     meeting_files(&fake.dir);
     let cancel = Cancel::default();
     let other = cancel.clone();
-    recap(&fake.dir, Lang::Vi, None, false, "", Wish::default(), &cancel, &mut |_| other.cancel()).unwrap_err();
+    recap(&fake.dir, Lang::Vi, None, false, "", Wish::default(), &cancel, &mut || {}, &mut |_| other.cancel()).unwrap_err();
     assert_app_files_are_intact(&fake.dir);
     assert!(!fake.dir.join("export.csv").exists());
 }

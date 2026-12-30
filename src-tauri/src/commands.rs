@@ -167,7 +167,8 @@ pub async fn delete_meeting(app: AppHandle, id: String) -> Reply<()> {
             return Err(anyhow!(tr!("This meeting is still being recorded.", "Buổi này đang được ghi.")));
         }
         let status = state.store.get(&id).context(tr!("Could not read this meeting", "Không đọc được buổi họp"))?.status;
-        if state.busy(&id) || (is_processing(status) && *lock(&state.transcribing) > 0) {
+        let importing = lock(&state.import).as_ref().is_some_and(|i| i.meeting_id == id);
+        if state.busy(&id) || importing || (is_processing(status) && *lock(&state.transcribing) > 0) {
             bail!(tr!("This meeting is still being processed. Wait until it is done, then delete it.", "Buổi này đang được xử lý, hãy đợi xong rồi xoá."));
         }
         let dir = state.store.dir(&id)?;

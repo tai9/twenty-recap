@@ -136,12 +136,12 @@ fn run_claimed_recap(app: &AppHandle, id: &str, wish: Option<Wish>, cancel: &Can
     let dir = state.store.dir(id);
     let read = || state.store.dir(id).ok().and_then(|d| std::fs::read(d.join("recap.md")).ok());
     let before = read();
-    let watch = Stopwatch::start();
+    let mut watch = Stopwatch::start();
     let result = dir.and_then(|dir| {
         let meeting = state.store.get(id)?;
         let language = languages::find(&meeting.language)?;
         let (nearest, other) = recap_language(language);
-        let run = recap_claude::recap(&dir, nearest, other.as_deref(), meeting.imported_at.is_some(), &settings.glossary, wish, cancel, &mut |text| delta(app, id, text))?;
+        let run = recap_claude::recap(&dir, nearest, other.as_deref(), meeting.imported_at.is_some(), &settings.glossary, wish, cancel, &mut || watch = Stopwatch::start(), &mut |text| delta(app, id, text))?;
         let (screenshots, note) = (run.screenshots, run.note.clone());
         Ok((dir, RecapRun { run: claude_run(watch.seconds(), run), screenshots, note }))
     });
@@ -151,7 +151,7 @@ fn run_claimed_recap(app: &AppHandle, id: &str, wish: Option<Wish>, cancel: &Can
     if let Some(e) = failure.as_ref().filter(|_| !stopped) {
         report("recap failed", e);
     }
-    let (status, error) = recap_outcome(failure, stopped, before.is_some());
+    let (status, error) = recap_outcome(failure, stopped, before.is_some() && !rewritten);
     let saved = state.edit(app, id, |m| {
         m.status = status;
         m.error = error.clone();

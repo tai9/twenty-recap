@@ -184,7 +184,8 @@ fn capitalized(word: &str) -> String {
 /// `other` when it is neither of the two. `on_text` gets streamed text.
 /// Starts a new Claude session and remembers its id in the folder for `chat`. `imported`: the meeting comes from a file.
 /// When `wish` is refused, Claude Code writes the recap as it likes and the run has a note.
-/// The recap from before is back when this fails. If the app dies meanwhile, `put_back_recap` does it.
+/// `again` is called when it starts over for that. The recap from before is back when this fails. If the app dies
+/// meanwhile, `put_back_recap` does it.
 #[allow(clippy::too_many_arguments)]
 pub fn recap(
     dir: &Path,
@@ -194,12 +195,15 @@ pub fn recap(
     glossary: &str,
     wish: Wish,
     cancel: &Cancel,
+    again: &mut dyn FnMut(),
     on_text: &mut dyn FnMut(&str),
 ) -> Result<Run> {
     if !dir.join("transcript.md").is_file() {
         bail!(tr!("This meeting has no transcript.md yet.", "Buổi họp này chưa có transcript.md."));
     }
     let path = dir.join("recap.md");
+    // Left by a run whose recap could not be put back, on a full disk for one: what is in the folder is a part of that run.
+    put_back_recap(dir).context(not_restored())?;
     let before = snapshot(&path);
     match &before {
         Some((_, old)) => keep_recap(dir, old).context(tr!("Could not keep a copy of the earlier recap", "Không giữ được bản sao của biên bản cũ"))?,
@@ -221,6 +225,7 @@ pub fn recap(
         && !flags.is_empty()
     {
         note = Some(wish.refused(why));
+        again();
         (session, run) = write(&[]);
     }
     // Whatever the outcome, and before anything of ours is saved. A failure is reported once the old recap is safe.
@@ -245,11 +250,11 @@ pub fn recap(
         Err(error) => error.into_user_error(),
     };
     // A half-finished rewrite must not replace the recap the user already had.
-    if let Some((_, old)) = before {
-        if after.is_none_or(|(_, new)| new != old) {
-            fs::write(&path, old).context(tr!("Could not restore the earlier recap", "Không khôi phục được biên bản cũ"))?;
+    match before {
+        Some((_, old)) if after.is_none_or(|(_, new)| new != old) => {
+            put_back_recap(dir).context(not_restored())?;
         }
-        drop_kept_recap(dir);
+        _ => drop_kept_recap(dir),
     }
     restored?;
     Err(failure)
@@ -267,11 +272,12 @@ fn keep_recap(dir: &Path, text: &[u8]) -> Result<()> {
     fs::create_dir_all(kept.parent().context("meeting folder")?)?;
     // Whole or not at all: a half copy must never be put back.
     let part = kept.with_extension("part");
-    let mut file = fs::File::create(&part)?;
-    file.write_all(text)?;
-    file.sync_all()?;
-    drop(file);
-    Ok(fs::rename(part, kept)?)
+    let written = fs::File::create(&part).and_then(|mut f| f.write_all(text).and_then(|()| f.sync_all()));
+    let kept = written.and_then(|()| fs::rename(&part, kept));
+    if kept.is_err() {
+        let _ = fs::remove_file(part);
+    }
+    Ok(kept?)
 }
 
 fn drop_kept_recap(dir: &Path) {
@@ -280,9 +286,20 @@ fn drop_kept_recap(dir: &Path) {
     }
 }
 
-/// After a run that the app did not live to see the end of: the recap from before it is back. False when there was none.
-pub fn put_back_recap(dir: &Path) -> bool {
-    kept_recap(dir).is_some_and(|kept| fs::rename(kept, dir.join("recap.md")).is_ok())
+fn not_restored() -> &'static str {
+    tr!("Could not restore the earlier recap", "Không khôi phục được biên bản cũ")
+}
+
+/// Puts the recap from before a run back, if that is still to be done; false when it is not. The copy is moved, which
+/// takes no space on the disk, and stays where it is when that fails.
+pub fn put_back_recap(dir: &Path) -> Result<bool> {
+    let Some(kept) = kept_recap(dir).filter(|k| k.is_file()) else { return Ok(false) };
+    let path = dir.join("recap.md");
+    if path.is_dir() {
+        guard::set_aside(dir, Path::new("recap.md"))?;
+    }
+    fs::rename(kept, path)?;
+    Ok(true)
 }
 
 /// Blocking: one chat turn, continuing the meeting's session. Returns the answer and what it took. Text, tool steps and requests

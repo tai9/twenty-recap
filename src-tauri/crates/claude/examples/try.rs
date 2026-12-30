@@ -96,7 +96,7 @@ fn main() -> anyhow::Result<()> {
 
         println!("\n=== recap");
         let start = Instant::now();
-        recap(&dir, language, None, false, glossary, Wish::default(), &cancel, &mut stream)?;
+        recap(&dir, language, None, false, glossary, Wish::default(), &cancel, &mut || {}, &mut stream)?;
         println!("\n--- {:.1?}\n{}", start.elapsed(), std::fs::read_to_string(dir.join("recap.md"))?);
 
         for question in questions {

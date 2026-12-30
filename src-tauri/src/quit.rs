@@ -9,10 +9,10 @@ use tauri::{AppHandle, Manager};
 
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
-/// Whether there is a recording or a transcript that quitting now would damage.
+/// Whether there is a recording, a transcript or an import that quitting now would damage or leave behind.
 pub fn must_wait(app: &AppHandle) -> bool {
     let state = state::get(app);
-    !matches!(*lock(&state.recording), Slot::Idle) || *lock(&state.transcribing) > 0
+    !matches!(*lock(&state.recording), Slot::Idle) || *lock(&state.transcribing) > 0 || import::running(&state)
 }
 
 /// Blocking.

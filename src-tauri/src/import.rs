@@ -20,7 +20,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 /// What the file dialog offers. Dropping any other file works too when the system can read it.
@@ -54,8 +54,9 @@ pub struct Import {
     pub fraction: f64,
     /// It waits for the end of a recording.
     pub paused: bool,
+    /// Since when.
     #[serde(skip)]
-    cancelled: bool,
+    cancelled: Option<Instant>,
     /// Sound, picture.
     #[serde(skip)]
     parts: [f64; 2],
@@ -84,12 +85,9 @@ pub fn start(app: &AppHandle, path: &Path, language: &str) -> Result<Meeting> {
     let state = state::get(app);
     let language = languages::find(language)?;
     state.models.require(language)?;
-    // Until the end of the import: quitting waits for it, and nobody deletes the meeting. An update sees the import in its
-    // slot, from before the file is looked at.
-    let counted = {
-        let _open = enter(&state)?;
-        Counted::new(app)
-    };
+    // From before the file is looked at until the end, the slot is what quitting, an update and deleting go by. The import
+    // is not `Counted`: a read can hang for good, and quitting waits for those without a limit.
+    drop(enter(&state)?);
     let prepared = prepare(&state, path, language).and_then(|work| {
         let meeting = state.store.get(&work.id)?;
         Ok((work, meeting))
@@ -108,7 +106,6 @@ pub fn start(app: &AppHandle, path: &Path, language: &str) -> Result<Meeting> {
     let app = app.clone();
     thread::spawn(move || {
         run(&app, &work);
-        drop(counted);
     });
     Ok(meeting)
 }
@@ -123,7 +120,7 @@ fn enter(state: &App) -> Result<MutexGuard<'_, bool>> {
     if slot.is_some() {
         bail!(tr!("Another file is being imported. Wait for it to finish, or cancel it.", "Đang nhập một tệp khác. Hãy đợi xong hoặc huỷ."));
     }
-    *slot = Some(Import { meeting_id: String::new(), fraction: 0.0, paused: false, cancelled: false, parts: [0.0; 2] });
+    *slot = Some(Import { meeting_id: String::new(), fraction: 0.0, paused: false, cancelled: None, parts: [0.0; 2] });
     Ok(open)
 }
 
@@ -132,13 +129,27 @@ fn release(state: &App) {
     state.import_ended.notify_all();
 }
 
-/// Cancels and waits until nothing is left of it.
+/// How long to wait for a cancelled import. One that is stuck in a read, on a network disk that is gone for one, takes no
+/// notice. What it leaves is removed at the next start, as after a crash.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Cancels and waits until nothing is left of it, or until it has had its time.
 pub fn cancel(state: &App) {
+    cancel_within(state, PATIENCE);
+}
+
+fn cancel_within(state: &App, patience: Duration) {
     let mut slot = lock(&state.import);
     if let Some(import) = slot.as_mut() {
-        import.cancelled = true;
-        let _ = state.import_ended.wait_timeout_while(slot, Duration::from_secs(20), |i| i.is_some());
+        // Quitting can ask more than once, but the time is given once.
+        let left = patience.saturating_sub(import.cancelled.get_or_insert_with(Instant::now).elapsed());
+        let _ = state.import_ended.wait_timeout_while(slot, left, |i| i.is_some());
     }
+}
+
+/// Whether there is an import to cancel before quitting.
+pub fn running(state: &App) -> bool {
+    lock(&state.import).is_some()
 }
 
 /// How the meeting gets something to play.
@@ -287,8 +298,7 @@ fn sound(w: &Work, go_on: &(dyn Fn(Part, f64) -> bool + Sync), tell: &Tell) -> R
     };
     asr::transcribe(&w.models, w.language, &w.glossary, audio, tell.segment)?;
     let heard = Heard { seconds: sound.seconds(), took: watch.seconds() };
-    // Closes the copy.
-    drop(sound);
+    sound.finish()?;
     if writes_copy {
         fs::rename(copy, whole(&w.media, &w.dir)).context(tr!("Could not save the sound", "Không lưu được âm thanh"))?;
         (tell.playable)();
@@ -359,8 +369,9 @@ fn run(app: &AppHandle, w: &Work) {
         },
     });
     drop(awake);
-    // From here on it is too late to cancel.
-    let cancelled = lock(&state.import).take().is_some_and(|i| i.cancelled);
+    // From here on it is too late to cancel, and quitting waits for what has to be saved.
+    let counted = Counted::new(app);
+    let cancelled = lock(&state.import).take().is_some_and(|i| i.cancelled.is_some());
     let (outcome, error) = match result {
         _ if cancelled => ("cancelled", None),
         Err(e) => {
@@ -378,6 +389,7 @@ fn run(app: &AppHandle, w: &Work) {
             report("remove a stopped import", e);
         }
     }
+    drop(counted);
     state.import_ended.notify_all();
     emit(app, "import:ended", json!({ "meetingId": id, "outcome": outcome, "error": error }));
 }
@@ -420,7 +432,7 @@ fn note(state: &App, part: Part, done: f64) -> Option<(bool, Option<Import>)> {
     let open = if paused { state.begin_work().ok() } else { None };
     let wait = paused && open.is_none() || !matches!(*lock(&state.recording), Slot::Idle);
     let mut slot = lock(&state.import);
-    let import = slot.as_mut().filter(|i| !i.cancelled)?;
+    let import = slot.as_mut().filter(|i| i.cancelled.is_none())?;
     Some((wait, advance(import, part, done, wait).then(|| import.clone())))
 }
 
@@ -454,6 +466,43 @@ mod tests {
     }
 
     #[test]
+    fn quitting_waits_for_a_stuck_import_once_and_not_for_long() {
+        let root = std::env::temp_dir().join(format!("recap-import-stuck-{}", std::process::id()));
+        let app = App::new(Store::open(&root).unwrap(), root.clone(), ModelFolders { bundled: root.clone(), downloaded: root.clone() });
+        let patience = Duration::from_millis(300);
+        let took = || {
+            let since = Instant::now();
+            cancel_within(&app, patience);
+            since.elapsed()
+        };
+        assert!(took() < patience, "nothing to wait for");
+        // Stuck in a read: it never looks at the slot.
+        drop(enter(&app).unwrap());
+        assert!(running(&app));
+        assert!((patience..patience * 5).contains(&took()));
+        assert!(took() < patience / 2, "it had its time");
+        // Nothing else keeps the app from ending.
+        app.wait_until_saved();
+        // The read came back after all: it gives up at the first chance.
+        assert!(note(&app, Part::Sound, 0.0).is_none());
+        // One that takes notice is not waited for any longer than it needs.
+        release(&app);
+        drop(enter(&app).unwrap());
+        thread::scope(|s| {
+            s.spawn(|| {
+                while note(&app, Part::Sound, 0.0).is_some() {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                release(&app);
+            });
+            let since = Instant::now();
+            cancel_within(&app, Duration::from_secs(20));
+            assert!(since.elapsed() < Duration::from_secs(5) && !running(&app));
+        });
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn an_import_and_an_update_wait_for_each_other() {
         let root = std::env::temp_dir().join(format!("recap-import-update-{}", std::process::id()));
         let app = App::new(Store::open(&root).unwrap(), root.clone(), ModelFolders { bundled: root.clone(), downloaded: root.clone() });
@@ -481,11 +530,11 @@ mod tests {
         assert_eq!(app.close_for_update(), None);
         assert!(enter(&app).is_err() && lock(&app.import).is_none());
         // Cannot happen as long as an update waits for the import; it would stay paused.
-        *lock(&app.import) = Some(Import { meeting_id: "a".into(), fraction: 0.0, paused: true, cancelled: false, parts: [0.0; 2] });
+        *lock(&app.import) = Some(Import { meeting_id: "a".into(), fraction: 0.0, paused: true, cancelled: None, parts: [0.0; 2] });
         assert!(note(&app, Part::Sound, 0.1).unwrap().0);
         app.reopen();
         assert!(!note(&app, Part::Sound, 0.1).unwrap().0);
-        lock(&app.import).as_mut().unwrap().cancelled = true;
+        lock(&app.import).as_mut().unwrap().cancelled = Some(Instant::now());
         assert!(note(&app, Part::Sound, 0.1).is_none());
         fs::remove_dir_all(root).unwrap();
     }
@@ -532,7 +581,7 @@ mod tests {
 
     #[test]
     fn progress_follows_the_slower_half_and_never_goes_back() {
-        let mut import = Import { meeting_id: "a".into(), fraction: 0.0, paused: false, cancelled: false, parts: [0.0; 2] };
+        let mut import = Import { meeting_id: "a".into(), fraction: 0.0, paused: false, cancelled: None, parts: [0.0; 2] };
         assert!(!advance(&mut import, Part::Picture, 1.0, false));
         assert!(advance(&mut import, Part::Sound, 0.5, false));
         assert!(!advance(&mut import, Part::Sound, 0.501, false), "too little to show");

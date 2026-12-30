@@ -41,7 +41,7 @@ pub fn models_dir(resource_dir: &Path, source_dir: Option<&Path>) -> PathBuf {
 }
 
 /// Status and error of a meeting after a recap run. `failure` is None when it succeeded, `stopped` means the user
-/// pressed stop, `had_recap` that an earlier recap was there before the run.
+/// pressed stop, `had_recap` that an earlier recap is there as it was before the run.
 pub fn recap_outcome(failure: Option<String>, stopped: bool, had_recap: bool) -> (MeetingStatus, Option<String>) {
     match failure {
         None => (MeetingStatus::Ready, None),

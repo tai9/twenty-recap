@@ -62,6 +62,9 @@ impl Sound {
             _ => Err(failure(error)),
         }
     }
+
+    /// Dropping it closes the copy.
+    pub fn finish(&mut self) -> Result<()> { Ok(()) }
 }
 
 impl Drop for Sound {

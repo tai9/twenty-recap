@@ -271,7 +271,12 @@ impl Store {
                     "Việc viết recap bị gián đoạn. Transcript vẫn còn; bấm tạo lại recap."
                 )
                 .to_string(),
-                MeetingStatus::Ready | MeetingStatus::RecapFailed => continue,
+                // The recap could not be put back when the run failed, on a full disk for one.
+                MeetingStatus::RecapFailed => {
+                    put_back(&self.dir(&m.id)?);
+                    continue;
+                }
+                MeetingStatus::Ready => continue,
             };
             if m.status == MeetingStatus::Recapping {
                 // Else nobody knows whether the recap there is still the one the numbers are about.
@@ -757,6 +762,13 @@ mod tests {
         assert_eq!(s.get(&back).unwrap().measured.recap, Some(recap_run()), "the earlier recap is there again");
         assert_eq!(s.get(&cut).unwrap().measured, Measured { transcript_sec: Some(3.0), recap: None });
         assert_eq!(s.get(&whole).unwrap().measured.recap, Some(recap_run()));
+        // One that could not be put back when its run failed gets another chance; a finished one is left alone.
+        let asked = std::cell::RefCell::new(Vec::new());
+        assert!(s.recover(|dir| { asked.borrow_mut().push(dir.to_path_buf()); true }).unwrap().is_empty());
+        let mut expected = vec![folder, s.dir(&cut).unwrap()];
+        expected.sort();
+        asked.borrow_mut().sort();
+        assert_eq!(*asked.borrow(), expected);
     }
 
     #[test]

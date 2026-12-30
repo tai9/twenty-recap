@@ -85,6 +85,54 @@ struct Media {
     }
 }
 
+/// Silence that a file only notes as one long packet. macOS decodes the packets one after the other and leaves it out, so
+/// everything after it would come too early.
+struct Gap {
+    /// Seconds in the decoded sound, where it is missing.
+    let at: Double
+    let length: Double
+
+    /// As for the timeline: shorter ones are only inexact times.
+    private static let shortest = 0.02
+
+    /// Looks at the times of the packets, which are in the index of the file: nothing is decoded.
+    static func all(in track: AVAssetTrack) -> [Gap] {
+        // A file that was cut together from several parts has times of its own for each.
+        let segments = ((track.segments as [Any]?) ?? []).compactMap { $0 as? AVAssetTrackSegment }.filter { !$0.isEmpty }
+        guard track.canProvideSampleCursors, segments.count == 1, let map = segments.first?.timeMapping,
+              abs(map.source.duration.seconds - map.target.duration.seconds) < shortest,
+              let format = (track.formatDescriptions as? [CMFormatDescription])?.first?.audioStreamBasicDescription,
+              format.mFramesPerPacket > 0, format.mSampleRate > 0,
+              let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder() else { return [] }
+        let packet = Double(format.mFramesPerPacket) / format.mSampleRate
+        var gaps: [Gap] = [], missing = 0.0, packets = 0
+        var time = cursor.presentationTimeStamp.seconds
+        while time.isFinite, let ahead = cursor.copy() as? AVSampleCursor {
+            let count = Int(ahead.stepInDecodeOrder(byCount: 1024))
+            if count <= 0 { break }
+            packets += count
+            let end = ahead.presentationTimeStamp.seconds
+            if end - time - Double(count) * packet > shortest {
+                for _ in 0..<count {
+                    guard cursor.stepInDecodeOrder(byCount: 1) == 1 else { break }
+                    let next = cursor.presentationTimeStamp.seconds, length = next - time - packet
+                    // What is before the start of the track is not played.
+                    if length > shortest, time + packet >= map.source.start.seconds {
+                        gaps.append(Gap(at: time + packet - missing - map.source.start.seconds + map.target.start.seconds, length: length))
+                        missing += length
+                    }
+                    time = next
+                }
+            } else {
+                _ = cursor.stepInDecodeOrder(byCount: Int64(count))
+                time = end
+            }
+        }
+        // Then the packets are longer than the file says, and nothing is missing.
+        return gaps.count * 2 > packets ? [] : gaps
+    }
+}
+
 /// The sound of a file on its own timeline: continuous from 0, holes are silence. 48 kHz mono.
 final class Sound {
     /// A piece this many seconds after the end of the file has a broken time, which must not become hours of silence.
@@ -93,6 +141,13 @@ final class Sound {
     private let output: AVAssetReaderTrackOutput
     private let duration: Double
     private var timeline: TrackTimeline!
+    private var gaps: ArraySlice<Gap>
+    /// Seconds missing so far, and how many of them the times of the decoder include.
+    private var late = 0.0, noticed = 0.0
+    /// Where the latest decoded sound ended, without any gap.
+    private var decoded = 0.0
+    /// Read and not on the timeline yet.
+    private var waiting: [(samples: [Float], time: Double)] = []
     /// What the latest piece is at 16 kHz.
     private(set) var pcm: [Float] = []
     /// A copy to listen to.
@@ -113,6 +168,7 @@ final class Sound {
                 ], commonFormat: .pcmFormatFloat32, interleaved: false)
             }
             duration = media.info.duration
+            gaps = Gap.all(in: media.audio)[...]
             reader.add(output)
             guard reader.startReading() else { throw reader.error ?? Media.unreadable }
         } catch let failure as Failure {
@@ -125,18 +181,49 @@ final class Sound {
     func next() throws -> [Float]? {
         pcm = []
         while timeline.unmixed.count < Int(mixRate) {
+            if let (samples, time) = waiting.first {
+                // A long silence comes in pieces, too.
+                if time * mixRate - Double(timeline.written) > 2 * mixRate {
+                    timeline.fill(to: timeline.written + Int(mixRate))
+                } else {
+                    timeline.push(samples, at: time)
+                    waiting.removeFirst()
+                }
+                continue
+            }
             guard let sample = output.copyNextSampleBuffer() else {
                 if reader.status == .failed { throw Media.explain(reader.error ?? Media.unreadable) }
                 break
             }
             let time = sample.presentationTimeStamp.seconds
-            guard let samples = Self.floats(sample), time.isFinite, time < max(duration, Double(timeline.written) / mixRate) + Self.slack else { continue }
-            timeline.push(samples, at: time)
+            guard let samples = Self.floats(sample), time.isFinite, time - noticed + late < max(duration, Double(timeline.written) / mixRate) + Self.slack else { continue }
+            place(samples, at: time)
         }
         let piece = timeline.take(timeline.unmixed.count)
         if piece.isEmpty { return nil }
         if let copy { try write(piece, to: copy) }
         return piece
+    }
+
+    /// `time` is the decoder's. Cuts the sound where some is missing and moves the rest to where it belongs.
+    private func place(_ samples: [Float], at time: Double) {
+        var samples = samples, time = time - noticed
+        // The decoder left room for this one itself.
+        if let gap = gaps.first, time - decoded > gap.length / 2, abs(gap.at - decoded) < 0.1 {
+            noticed += gap.length
+            time -= gap.length
+        }
+        decoded = time + Double(samples.count) / mixRate
+        while let gap = gaps.first, gap.at < decoded {
+            gaps.removeFirst()
+            guard time + late + gap.length < duration + Self.slack else { continue }
+            let count = min(max(Int(((gap.at - time) * mixRate).rounded()), 0), samples.count)
+            if count > 0 { waiting.append((Array(samples[..<count]), time + late)) }
+            samples.removeFirst(count)
+            time += Double(count) / mixRate
+            late += gap.length
+        }
+        if !samples.isEmpty { waiting.append((samples, time + late)) }
     }
 
     func close() { copy?.close() }

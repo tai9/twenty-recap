@@ -217,20 +217,22 @@ impl Sound {
         Ok(Sound { copy, reader, stream, format, resampler: Resampler::new(format.rate), timeline, pcm })
     }
 
-    /// About a second at a time at 16 kHz; None at the end, when the copy is closed as well.
+    /// About a second at a time at 16 kHz; None at the end.
     pub fn next(&mut self) -> Result<Option<Vec<f32>>> {
         let piece = self.piece()?;
         if let Some(copy) = &mut self.copy {
-            if piece.is_empty() {
-                unsafe { copy.writer.Finalize() }.map_err(copy_failed)?;
-                self.copy = None;
-            } else {
+            if !piece.is_empty() {
                 movie::write_sound(&copy.writer, copy.stream, &piece, copy.written).map_err(copy_failed)?;
                 copy.written += piece.len() as u64;
             }
         }
         let pcm = self.pcm.take();
         Ok((!piece.is_empty()).then_some(pcm))
+    }
+
+    /// Closes the copy: until then it has no index, and nothing can play it.
+    pub fn finish(&mut self) -> Result<()> {
+        self.copy.take().map_or(Ok(()), |copy| unsafe { copy.writer.Finalize() }.map_err(copy_failed))
     }
 
     /// The same at 48 kHz. Empty at the end.
