@@ -76,6 +76,9 @@ Accuracy differs a lot by language. The author of tinyasr, the speech recognitio
 
 - **A live transcript** that tells *you* (your microphone) from *everyone else* (the computer's sound). It is made on
   your computer while people talk.
+- **Recordings you already have.** Click **Import a file** on the home screen, or drop an audio or video file there. You
+  get the same transcript, recap and chat, but the transcript does not say who is speaking. MP4, MOV, M4A, MP3, WAV and
+  more work; WebM and MKV do not on a Mac. An hour of audio takes about 25 seconds to transcribe on an M4 Pro.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/recap-dark.png">
@@ -90,6 +93,11 @@ Accuracy differs a lot by language. The author of tinyasr, the speech recognitio
   Claude Code session with your own skills and connectors. One click continues it in Claude Desktop.
 - **Your own words.** Add people, projects and jargon once, under **Names and terms** in Settings, to help get them
   spelled right.
+- **The model you want.** In Settings, choose which Claude model writes the recap and how much effort it puts in, or leave
+  both on **Automatic**. **Write again** on a meeting makes a new recap, with another model if you like.
+- **What it took.** A line above the recap shows how long it took to write, and which model wrote it. Click it for the
+  tokens, the time the transcript took, the disk space used and, for a recording, how much you and the others spoke. These
+  numbers are kept on your computer.
 - **Saved where you want.** Choose a folder once and every recording lands there: video, transcript, recap, screenshots.
 - **Updates in one click.** The app tells you when there is a new version, and installs it only when you say so.
 
@@ -162,22 +170,23 @@ your account. There is no Twenty Recap server, account or subscription.
 
 | What | Where it goes |
 | --- | --- |
-| Video and sound | Stay on your computer. |
+| Video and sound | Stay on your computer. A file you import is only read; the app keeps its own copy with the meeting. |
 | Transcript | Made on your computer. Sent to Anthropic when Claude writes the recap or answers in the chat. |
 | Screenshots | Taken of the whole recorded screen, so a notification can be in one. Claude opens those it needs, which sends them to Anthropic. |
 | Language files | Downloaded from GitHub the first time you choose a language that does not come with the app. Nothing about the meeting is sent. |
 | Update check | Shortly after it starts and then about once a day, the app asks GitHub for the newest version. Nothing about your meetings is sent. To switch it off, turn off **Check automatically** in Settings. |
 | Logs | Stay on your computer. They hold error codes, not what was said. |
 
-- Writing the recap starts by itself when you press stop. If Claude is not connected, nothing from the
-  meeting is sent.
+- Writing the recap starts by itself when you press stop, or when an import is done. If Claude is not connected, nothing
+  from the meeting is sent.
 - The app has no analytics and no telemetry. [Anthropic's terms](https://www.anthropic.com/legal) for your plan apply to
   what Claude receives.
 - Everything lives in `~/Library/Application Support/com.twentylabs.recap/` on a Mac and
   `%APPDATA%\com.twentylabs.recap\` on Windows. Claude Code also keeps its own record of each conversation in
   `~/.claude/projects/`.
 - Deleting a meeting moves its folder and Claude Code's record of it to the Trash. Copies in the folder you chose stay.
-- Videos are deleted after 14 days unless you change that in Settings. Copies in your folder are not.
+- Videos are deleted after 14 days unless you change that in Settings. Imported audio, copies in your folder and your
+  original files stay.
 
 ### What Claude may do
 

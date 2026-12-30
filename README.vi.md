@@ -76,6 +76,10 @@ công bố [tỉ lệ sai của từng thứ tiếng](https://dkaraush.github.io
 
 - **Transcript hiện ngay khi đang họp**, tách riêng lời *bạn* (từ mic) và lời *người khác* (từ tiếng máy). Tất cả được làm
   trên máy bạn.
+- **Dùng được cả bản ghi có sẵn.** Bấm **Nhập file có sẵn** ở màn hình chính, hoặc thả file âm thanh hay video vào đó. Bạn
+  cũng có transcript, biên bản và khung chat như thường, nhưng transcript không ghi ai đang nói. Dùng được MP4, MOV, M4A,
+  MP3, WAV và nhiều loại khác; trên Mac thì không mở được WebM và MKV. Một giờ âm thanh mất khoảng 25 giây để thành
+  transcript trên máy M4 Pro.
 
 <p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/vi/recap-dark.png">
@@ -90,6 +94,11 @@ công bố [tỉ lệ sai của từng thứ tiếng](https://dkaraush.github.io
   Claude Code đầy đủ, dùng được skill và các công cụ bạn đã nối. Bấm một nút là tiếp tục trong Claude Desktop.
 - **Đúng tên, đúng thuật ngữ.** Nhập tên người, tên dự án, từ chuyên môn một lần ở mục **Từ riêng** trong Cài đặt để chúng
   ít bị viết sai hơn.
+- **Chọn model viết biên bản.** Trong Cài đặt, bạn chọn model Claude và mức suy nghĩ, hoặc cứ để **Tự động**. Bấm **Viết
+  lại** ở một cuộc họp để có biên bản mới, đổi model khác cũng được.
+- **Biết tốn bao nhiêu.** Dòng phía trên biên bản cho biết viết mất bao lâu và model nào viết. Bấm vào để xem số token, thời
+  gian làm transcript, dung lượng đã dùng và, với cuộc họp được ghi, bạn và người khác nói bao nhiêu. Các số này được lưu
+  trên máy bạn.
 - **Lưu vào chỗ bạn chọn.** Chọn thư mục một lần, từ đó mọi bản ghi đều được chép vào: video, transcript, biên bản, ảnh
   màn hình.
 - **Cập nhật bằng một nút.** Có bản mới thì app báo, và chỉ cài khi bạn bấm.
@@ -164,22 +173,23 @@ Recap không có máy chủ, không cần tạo tài khoản, không thu phí.
 
 | Dữ liệu | Đi đâu |
 | --- | --- |
-| Video và âm thanh | Ở lại máy bạn. |
+| Video và âm thanh | Ở lại máy bạn. File bạn nhập chỉ được đọc; app giữ một bản chép riêng cùng cuộc họp. |
 | Transcript | Làm trên máy bạn. Được gửi tới Anthropic khi Claude viết biên bản hoặc trả lời trong khung chat. |
 | Ảnh màn hình | Chụp toàn bộ màn hình đang ghi, nên có thể dính cả thông báo hiện lên. Claude mở những ảnh nó cần, và ảnh đó được gửi tới Anthropic. |
 | File ngôn ngữ | Tải từ GitHub khi bạn chọn lần đầu một thứ tiếng chưa có sẵn trong app. Không gửi đi thông tin gì về cuộc họp. |
 | Kiểm tra bản mới | Sau khi mở ít giây, rồi khoảng mỗi ngày một lần, app hỏi GitHub xem có bản mới không. Không gửi gì về cuộc họp của bạn. Muốn tắt, hãy tắt **Tự động kiểm tra** trong Cài đặt. |
 | Nhật ký lỗi | Ở lại máy bạn. Chỉ có mã lỗi, không có nội dung cuộc họp. |
 
-- Khi bạn bấm dừng, việc viết biên bản tự bắt đầu. Nếu chưa kết nối Claude thì không có gì về cuộc
-  họp được gửi đi.
+- Khi bạn bấm dừng, hoặc khi nhập file xong, việc viết biên bản tự bắt đầu. Nếu chưa kết nối Claude thì không có gì về
+  cuộc họp được gửi đi.
 - App không thu thập số liệu sử dụng. Những gì Claude nhận được sẽ theo
   [điều khoản của Anthropic](https://www.anthropic.com/legal) cho gói bạn dùng.
 - Mọi thứ nằm trong `~/Library/Application Support/com.twentylabs.recap/` trên Mac và `%APPDATA%\com.twentylabs.recap\`
   trên Windows. Claude Code cũng tự lưu lại từng cuộc trò chuyện trong `~/.claude/projects/`.
 - Xoá một cuộc họp là chuyển thư mục của nó và phần Claude Code đã lưu vào Thùng rác. Bản chép trong thư mục bạn chọn vẫn
   còn.
-- Video tự xoá sau 14 ngày, đổi được trong Cài đặt. Bản chép trong thư mục của bạn thì không bị xoá.
+- Video tự xoá sau 14 ngày, đổi được trong Cài đặt. Âm thanh đã nhập, bản chép trong thư mục của bạn và file gốc
+  thì không bị xoá.
 
 ### Claude được làm gì
 
