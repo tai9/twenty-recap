@@ -67,6 +67,10 @@ export function App() {
     onStarted: (id) => setRoute({ name: "meeting", id }),
     onError: (message, title) => (message === null ? setToast(null) : fail(message, title)),
   });
+  // Only true about a file held over the home screen.
+  useEffect(() => {
+    if (!atHome) setToast((said) => (said?.message === t.importing.busy || said?.message === t.importing.several ? null : said));
+  }, [atHome]);
   useApiEvent("import:ended", ({ meetingId, outcome, error }) => {
     // No longer true.
     setToast((said) => (said?.message === t.importing.busy ? null : said));
@@ -134,11 +138,14 @@ export function App() {
     );
   }
 
+  // In Settings the last lines are the ones being read, so there it takes its own room instead of covering them.
+  // The 10px more on the right are the scrollbar above it.
+  const apart = !active && route.name === "settings";
   return (
-    <>
-      {screen}
+    <div className="flex h-full flex-col">
+      <div className="min-h-0 flex-1">{screen}</div>
       <DropTarget drop={importFlow.drop} />
-      {toast && <div className="fixed bottom-4 left-4 z-30 w-96 max-w-[calc(100vw-2rem)] rounded-lg shadow-float"><ErrorNote title={toast.title} message={toast.message} onClose={() => setToast(null)} /></div>}
-    </>
+      {toast && <div className={apart ? "mx-auto w-full max-w-[634px] shrink-0 pt-2 pr-[34px] pb-4 pl-6" : "fixed bottom-4 left-4 z-30 w-96 max-w-[calc(100vw-2rem)] rounded-lg shadow-float"}><ErrorNote title={toast.title} message={toast.message} onClose={() => setToast(null)} /></div>}
+    </div>
   );
 }

@@ -145,7 +145,7 @@ export interface Measurements {
   /** From Stop to the finished transcript; for a file, all of its transcription. */
   transcriptSec: number | null;
   /** Of the last recap that succeeded. `screenshots`: how many different ones Claude opened. */
-  recap: (ClaudeRun & { screenshots: number }) | null;
+  recap: (ClaudeRun & { screenshots: number; /** The wish could not be met; Claude Code's own choice wrote it. */ note: string | null }) | null;
   /** Seconds. Null while there is no finished transcript, and when nobody is told apart. */
   speaking: { me: number; others: number } | null;
   /** What the app keeps now; 0 when it is gone. */
@@ -281,6 +281,9 @@ export interface UpdateInfo {
   state: UpdateState;
 }
 
+export type RecapModel = "default" | "opus" | "sonnet" | "haiku";
+export type RecapEffort = "default" | "low" | "medium" | "high";
+
 export interface Settings {
   /** Names, projects and terms, one per line or comma separated. Used by the recognizer and by Claude. */
   glossary: string;
@@ -289,6 +292,9 @@ export interface Settings {
   /** Last used in the chat. */
   chatModel: ChatModel;
   chatMode: ChatMode;
+  /** For every new recap; "default" leaves it to Claude Code. */
+  recapModel: RecapModel;
+  recapEffort: RecapEffort;
   /** Every recording is also copied here; null: only kept in the app. */
   saveFolder: string | null;
   /** Of the interface; null follows the machine. */
@@ -362,6 +368,8 @@ export interface Api {
 
   /** Writes the recap again from the transcript. */
   runRecap(id: string): Promise<void>;
+  /** The present recap is kept and comes back if it fails or is stopped. */
+  rewriteRecap(id: string, model: RecapModel, effort: RecapEffort): Promise<void>;
   /** Claude answers with every tool the user's Claude Code has, and edits the recap when asked to. */
   sendChat(id: string, text: string, options: ChatOptions): Promise<void>;
   answerChat(id: string, requestId: string, answer: ChatAnswer): Promise<void>;

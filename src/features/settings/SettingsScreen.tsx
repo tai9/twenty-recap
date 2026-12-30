@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type LanguageCode, type Settings } from "../../api";
 import { Icon } from "../../components/Icon";
+import { Radios } from "../../components/Radios";
+import { RecapChoice } from "../../components/RecapChoice";
 import { Button, ErrorNote, Skeleton } from "../../components/ui";
 import { errorText } from "../../lib/errors";
 import { findLanguage, htmlLang, nativeName, useLanguages } from "../../lib/languages";
@@ -104,7 +106,6 @@ export function SettingsScreen({ section, onBack, onError }: { section?: "update
           {value && (
             <>
               <Radios
-                name="language"
                 title={t.settings.language}
                 body={t.settings.languageBody}
                 value={value.language}
@@ -112,7 +113,6 @@ export function SettingsScreen({ section, onBack, onError }: { section?: "update
                 onChange={(language) => change({ language }, 0)}
               />
               <Radios
-                name="meeting-language"
                 title={t.settings.meetingLanguage}
                 body={t.settings.meetingLanguageBody}
                 value={fixed}
@@ -157,6 +157,11 @@ export function SettingsScreen({ section, onBack, onError }: { section?: "update
                 onChange={(e) => change({ glossary: e.target.value })}
                 className="scroll block w-full resize-none rounded-lg border border-control bg-page p-3 text-[15px] leading-6 focus-visible:outline-offset-0"
               />
+              <section className="mt-8" aria-labelledby="recap">
+                <h2 id="recap" className="text-base font-semibold">{t.settings.recap}</h2>
+                <p className="mb-4 text-ink-2">{t.settings.recapBody}</p>
+                <RecapChoice explain model={value.recapModel} effort={value.recapEffort} onChange={(patch) => change(patch)} />
+              </section>
               <section className="mt-8" aria-labelledby="folder">
                 <h2 id="folder" className="text-base font-semibold">{t.settings.folder}</h2>
                 <p className="mb-3 text-ink-2">{t.settings.folderBody}</p>
@@ -167,7 +172,6 @@ export function SettingsScreen({ section, onBack, onError }: { section?: "update
                 </div>
               </section>
               <Radios
-                name="retention"
                 title={t.settings.retention}
                 body={t.settings.retentionBody}
                 value={value.videoRetentionDays}
@@ -180,28 +184,5 @@ export function SettingsScreen({ section, onBack, onError }: { section?: "update
         </div>
       </div>
     </main>
-  );
-}
-
-function Radios<T extends string | number | null>({ name, title, body, value, options, onChange, children }: {
-  name: string; title: string; body: string; value: T; options: { value: T; label: string; lang?: string }[]; onChange: (value: T) => void; children?: ReactNode;
-}) {
-  return (
-    <fieldset className="mt-8 first:mt-4" aria-describedby={`${name}-help`}>
-      <legend className="text-base font-semibold">{title}</legend>
-      <p id={`${name}-help`} className="mb-3 text-ink-2">{body}</p>
-      <div className="flex flex-wrap gap-2">
-        {options.map((option) => {
-          const checked = option.value === value;
-          return (
-            <label key={String(option.value)} lang={option.lang} className={`rounded-lg px-4 py-2 font-medium has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-signal ${checked ? "bg-ink text-on-ink" : "bg-side hover:bg-hover"}`}>
-              <input type="radio" name={name} className="sr-only" checked={checked} onChange={() => onChange(option.value)} />
-              {option.label}
-            </label>
-          );
-        })}
-        {children}
-      </div>
-    </fieldset>
   );
 }

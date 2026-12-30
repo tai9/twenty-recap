@@ -12,7 +12,7 @@
  * Connecting Claude succeeds by itself after a few seconds; the code "wrong" is refused.
  */
 import type {
-  Api, AppStatus, ChatAnswer, ChatFile, ChatMessage, ChatOptions, ChatRequest, ChatStep, ClaudeRun, Events, Language, Measurements, Meeting, MeetingDetail, Segment,
+  Api, AppStatus, ChatAnswer, ChatFile, ChatMessage, ChatOptions, ChatRequest, ChatStep, ClaudeRun, Events, Language, Measurements, RecapEffort, RecapModel, Meeting, MeetingDetail, Segment,
   Settings, Shot, ClaudeSetup, ImportProgress,
 } from "./types";
 import { EN, VI, EXPORT_COMMAND, SCRIPTS, type Line } from "./mock-content";
@@ -55,7 +55,7 @@ function daysAgo(days: number, hour: number, minute: number): string {
 
 const CHAT_RUN: ClaudeRun = { seconds: 8.4, model: "claude-opus-5-6", effort: "medium", tokens: { input: 6, cacheRead: 41_880, cacheWrite: 1_204, output: 312 } };
 const RECAP_RUN: Measurements["recap"] = {
-  seconds: 74.2, model: "claude-opus-5-6", effort: "medium", tokens: { input: 14, cacheRead: 118_530, cacheWrite: 31_472, output: 3_906 }, screenshots: 2,
+  seconds: 74.2, model: "claude-opus-5-6", effort: "medium", tokens: { input: 14, cacheRead: 118_530, cacheWrite: 31_472, output: 3_906 }, screenshots: 2, note: null,
 };
 const MEASURED: Measurements = {
   transcriptSec: 6.8, recap: RECAP_RUN, speaking: { me: 604, others: 1_731 }, disk: { mediaBytes: 412_300_000, shotsBytes: 6_840_000 },
@@ -112,7 +112,7 @@ export function createMockApi(): Api {
   /** Open requests, by request id; null means the turn was stopped. */
   const waiting = new Map<string, (answer: ChatAnswer | null) => void>();
   const always = new Set<string>();
-  let settings: Settings = { glossary: "PostHog\nHalden Freight\ncheckout_v2, p95, Priya Raman", videoRetentionDays: 30, chatModel: "default", chatMode: "edits", saveFolder: scenario === "saves" || scenario === "save-error" ? "/Users/demo/Documents/Meetings" : null, language: null, askLanguage: scenario !== "no-ask" && scenario !== "fixed-missing", meetingLanguage: scenario === "empty" ? null : scenario === "last-spanish" ? "es" : scenario === "fixed-missing" ? "de" : "en", autoUpdate: true };
+  let settings: Settings = { glossary: "PostHog\nHalden Freight\ncheckout_v2, p95, Priya Raman", videoRetentionDays: 30, chatModel: "default", chatMode: "edits", recapModel: "default", recapEffort: "default", saveFolder: scenario === "saves" || scenario === "save-error" ? "/Users/demo/Documents/Meetings" : null, language: null, askLanguage: scenario !== "no-ask" && scenario !== "fixed-missing", meetingLanguage: scenario === "empty" ? null : scenario === "last-spanish" ? "es" : scenario === "fixed-missing" ? "de" : "en", autoUpdate: true };
   let active: MeetingDetail | null = null;
   let timer = 0;
   let importing: ImportProgress | null = null;
@@ -195,7 +195,12 @@ export function createMockApi(): Api {
     return sent;
   }
 
-  async function writeRecap(meeting: MeetingDetail) {
+  const recapRun = (model: RecapModel, effort: RecapEffort): Measurements["recap"] =>
+    scenario === "recap-note"
+      ? { ...RECAP_RUN!, note: "Your Claude plan does not include this model, so Claude Code chose one." }
+      : { ...RECAP_RUN!, model: { default: "claude-opus-5-6", opus: "claude-opus-5-6", sonnet: "claude-sonnet-4-6", haiku: "claude-haiku-4-5" }[model], effort: effort === "default" ? "medium" : effort };
+
+  async function writeRecap(meeting: MeetingDetail, model = settings.recapModel, effort = settings.recapEffort) {
     cancelled.delete(meeting.id);
     update(meeting, { status: "recapping", busy: true, error: null });
     await wait(600);
@@ -209,7 +214,7 @@ export function createMockApi(): Api {
           : null;
     update(meeting, error
       ? { status: "recap_failed", error, busy: false }
-      : { status: "ready", recap: (meeting.language === "vi" ? VI : EN).recap.replace(/^# .*$/m, `# ${meeting.title}`), busy: false, measurements: { ...meeting.measurements, recap: RECAP_RUN } });
+      : { status: "ready", recap: (meeting.language === "vi" ? VI : EN).recap.replace(/^# .*$/m, `# ${meeting.title}`), busy: false, measurements: { ...meeting.measurements, recap: recapRun(model, effort) } });
     emit("claude:done", { meetingId: meeting.id, kind: "recap", error });
   }
 
@@ -480,6 +485,7 @@ export function createMockApi(): Api {
     },
 
     runRecap: async (id) => void writeRecap(find(id)),
+    rewriteRecap: async (id, model, effort) => void writeRecap(find(id), model, effort),
     sendChat: async (id, text, options) => {
       const meeting = find(id);
       if (meeting.busy) throw "Claude is still answering. Wait for it, or press stop.";

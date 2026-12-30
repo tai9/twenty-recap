@@ -33,6 +33,7 @@ const tauriApi: Api = {
   pickSaveFolder: () => invoke("pick_save_folder"),
   revealSaved: (id) => invoke("reveal_saved", { id }),
   runRecap: (id) => invoke("run_recap", { id }),
+  rewriteRecap: (id, model, effort) => invoke("rewrite_recap", { id, model, effort }),
   sendChat: (id, text, options) => invoke("send_chat", { id, text, options }),
   answerChat: (id, requestId, answer) => invoke("answer_chat", { id, requestId, answer }),
   cancelClaude: (id) => invoke("cancel_claude", { id }),

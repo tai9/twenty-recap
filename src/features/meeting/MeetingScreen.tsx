@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { api, type AppStatus, type MediaKind, type MeetingDetail, type SavedCopy } from "../../api";
+import { api, type AppStatus, type MediaKind, type MeetingDetail, type SavedCopy, type Settings } from "../../api";
 import { Icon } from "../../components/Icon";
+import { RecapChoice } from "../../components/RecapChoice";
 import { Transcript } from "../../components/Transcript";
 import { Button, Confirm, ErrorNote, Message, Skeleton } from "../../components/ui";
 import { errorText } from "../../lib/errors";
@@ -8,6 +9,7 @@ import { useCopy } from "../../lib/hooks";
 import { useImport } from "../../lib/importing";
 import { htmlLang } from "../../lib/languages";
 import { recapForClipboard } from "../../lib/recap";
+import { readSettings } from "../../lib/settings";
 import { formatDay, formatDuration, formatTime } from "../../lib/time";
 import { t } from "../../strings";
 import { ImportStrip } from "../import/ImportStrip";
@@ -29,6 +31,8 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
   const [tab, setTab] = useState<Tab>("recap");
   const [seek, setSeek] = useState<Seek | null>(null);
   const [asking, setAsking] = useState<"rewrite" | "remove" | null>(null);
+  /** What was last chosen here; until then, what the settings say. */
+  const [choice, setChoice] = useState<Pick<Settings, "recapModel" | "recapEffort"> | null>(null);
   const [removing, setRemoving] = useState(false);
   const [chatWidth, setChatWidth] = useChatWidth();
   const [renaming, setRenaming] = useState(false);
@@ -88,6 +92,12 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
       await state.refetch();
     }).finally(() => setSaving(false));
   };
+  const askRewrite = async () => {
+    // Without the settings Claude Code chooses, as it would without this question.
+    const settings = choice ?? (await readSettings().catch(() => null));
+    setChoice({ recapModel: settings?.recapModel ?? "default", recapEffort: settings?.recapEffort ?? "default" });
+    setAsking("rewrite");
+  };
   const { saved } = detail;
   const settled = detail.status === "ready" || detail.status === "recap_failed";
   return (
@@ -108,7 +118,7 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
             items={[
               { label: t.meeting.rename, run: () => setRenaming(true) },
               { label: t.meeting.reveal, run: () => void attempt(() => api.revealMeeting(id)) },
-              { label: t.meeting.rewrite, disabled: !settled || detail.busy, run: () => (detail.recap ? setAsking("rewrite") : void attempt(state.runRecap)) },
+              { label: t.meeting.rewrite, disabled: !settled || detail.busy, run: () => void (detail.recap ? askRewrite() : attempt(state.runRecap)) },
               { label: t.meeting.remove, disabled: importing !== null, run: () => setAsking("remove") },
             ]}
           />
@@ -136,9 +146,17 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
           {saved && saved.path !== hiddenCopy && (
             <SavedNote saved={saved} busy={saving} onElsewhere={() => save(true)} onOpen={() => void attempt(() => api.revealSaved(id))} onClose={() => setHiddenCopy(saved.path)} />
           )}
-          {asking === "rewrite" && (
-            <Confirm title={t.meeting.rewriteAsk} body={t.meeting.rewriteBody} confirm={t.meeting.rewriteConfirm} onCancel={() => setAsking(null)}
-              onConfirm={() => { setAsking(null); openTab("recap"); void attempt(state.runRecap); }} />
+          {asking === "rewrite" && choice && (
+            <Confirm title={t.meeting.rewriteAsk} body={t.meeting.rewriteBody(detail.chat.length > 0)} confirm={t.meeting.rewriteConfirm} busy={!settled || detail.busy}
+              onCancel={() => {
+                setAsking(null);
+                setChoice(null);
+                // The menu that may have opened this is gone, and WebKit does not focus a clicked button.
+                document.getElementById(tab === "recap" && document.getElementById("write-again") ? "write-again" : `tab-${tab}`)?.focus();
+              }}
+              onConfirm={() => { setAsking(null); openTab("recap"); if (recapBox.current) recapBox.current.scrollTop = 0; void attempt(() => state.rewriteRecap(choice.recapModel, choice.recapEffort)); }}>
+              <RecapChoice model={choice.recapModel} effort={choice.recapEffort} onChange={(patch) => setChoice({ ...choice, ...patch })} />
+            </Confirm>
           )}
           {asking === "remove" && (
             <Confirm title={t.meeting.removeAsk} body={t.meeting.removeBody(detail.mediaKind)} confirm={t.meeting.removeConfirm} busy={removing} onCancel={() => setAsking(null)}
@@ -153,7 +171,7 @@ export function MeetingScreen({ id, notice, claude, onBack, onError }: {
         <div id="panel" role="tabpanel" aria-labelledby={`tab-${tab}`} className="min-h-0 flex-1 pt-4">
           <div ref={recapBox} hidden={tab !== "recap"} onScroll={(e) => { if (tab === "recap") recapTop.current = e.currentTarget.scrollTop; }} className="scroll h-full px-6 pb-10">
             <RecapTab detail={detail} importing={importing !== null} state={state} claude={claude} onJump={jump} onTranscript={() => openTab("transcript")}
-              onRun={() => void attempt(state.runRecap)} onCancel={() => void attempt(() => api.cancelClaude(id))} />
+              onRewrite={() => void askRewrite()} onRun={() => void attempt(state.runRecap)} onCancel={() => void attempt(() => api.cancelClaude(id))} />
           </div>
           {tab === "transcript" && <div className="scroll h-full px-6 pb-10"><TranscriptTab detail={detail} focusAt={seek?.at ?? null} onJump={jump} /></div>}
           {tab === "player" && <PlayerTab detail={detail} seek={seek} onJump={jump} />}

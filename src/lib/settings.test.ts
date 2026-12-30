@@ -21,7 +21,7 @@ const { chooseLanguage, fixedLanguage, readSettings, resetSettings, updateSettin
 beforeEach(() => {
   backend.fail = false;
   backend.settings = {
-    glossary: "", videoRetentionDays: 30, chatModel: "default", chatMode: "edits", saveFolder: null,
+    glossary: "", videoRetentionDays: 30, chatModel: "default", chatMode: "edits", recapModel: "default", recapEffort: "default", saveFolder: null,
     language: null, askLanguage: true, meetingLanguage: "en", autoUpdate: true,
   };
 });
