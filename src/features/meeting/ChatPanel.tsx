@@ -104,7 +104,7 @@ export function ChatPanel({ detail, state, claude, onJump, onError, onResize }: 
         {settled && empty && claude === "ready" && (
           <>
             <p className="text-base leading-snug font-semibold">{t.chat.emptyTitle}</p>
-            <p className="mt-1 text-ink-2">{t.chat.emptyBody}</p>
+            <p className="mt-1 text-ink-2">{t.chat.emptyBody(detail.mediaKind)}</p>
             <ul className="mt-4 space-y-1.5">
               {t.chat.suggestions.map((text) => (
                 <li key={text}>

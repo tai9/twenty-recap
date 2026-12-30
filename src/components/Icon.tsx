@@ -11,6 +11,7 @@ const PATHS = {
   file: "M5 3h6.5L15 6.5V17H5zM11 3v4h4",
   folder: "M2.5 5h5l2 2h8v9h-15zM10 9.5v4M8 11.7l2 2 2-2",
   chevron: "m6 8 4 4 4-4",
+  import: "M10 3v9M6 8.5l4 4 4-4M3.5 13v3.5h13V13",
   down: "M10 4v11.5M5 11l5 5 5-5",
 } as const;
 

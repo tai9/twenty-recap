@@ -8,6 +8,8 @@ import { t } from "../strings";
 import { TimeButton } from "./Markdown";
 
 const Row = memo(function Row({ segment, first, active, clickable, onJump }: { segment: Segment; first: boolean; active: boolean; clickable: boolean; onJump?: (s: number) => void }) {
+  /** One track with everyone on it has no names, and then no room for one either. */
+  const named = first && segment.speaker !== "unknown";
   const press = useRef<{ clientX: number; clientY: number } | null>(null);
   return (
     // For the mouse only: the time button is what the keyboard and screen readers use.
@@ -16,12 +18,12 @@ const Row = memo(function Row({ segment, first, active, clickable, onJump }: { s
       onClick={clickable ? (e) => isLineClick(e, press.current) && onJump?.(segment.start) : undefined}
       className={`grid grid-cols-[3.75rem_minmax(0,1fr)] rounded-md px-2 py-1 ${first ? "mt-3" : ""} ${active ? "bg-signal-tint" : clickable ? "hover:bg-side" : ""} ${clickable ? "cursor-pointer [&_*]:!cursor-pointer" : ""}`}
     >
-      <span className={`text-[13px] leading-6 text-ink-2 tabular-nums ${first ? "pt-5.5" : ""}`}>
+      <span className={`text-[13px] leading-6 text-ink-2 tabular-nums ${named ? "pt-5.5" : ""}`}>
         {onJump ? <TimeButton seconds={segment.start} onJump={onJump} /> : formatClock(segment.start)}
       </span>
       {/* The direction comes from what was said: <bdi> is not counted. */}
       <div dir="auto">
-        {first && segment.speaker !== "unknown" && <p className={`text-[13px] font-semibold ${segment.speaker === "me" ? "text-signal-text" : "text-ink-2"}`}><bdi>{t.speaker[segment.speaker]}</bdi></p>}
+        {named && <p className={`text-[13px] font-semibold ${segment.speaker === "me" ? "text-signal-text" : "text-ink-2"}`}><bdi>{t.speaker[segment.speaker as "me" | "others"]}</bdi></p>}
         <p className="selectable text-[15px] leading-6">{segment.text}</p>
       </div>
     </li>

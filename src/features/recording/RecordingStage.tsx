@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Bars, Icon } from "../../components/Icon";
 import { Confirm, ErrorNote } from "../../components/ui";
+import { useImport } from "../../lib/importing";
 import { formatClock } from "../../lib/time";
 import { t } from "../../strings";
 import { SoundMeter } from "./SoundMeter";
@@ -12,6 +13,7 @@ export function RecordingStage({ recording, meetingId, hasMic, claudeReady, onSt
   const [asking, setAsking] = useState(false);
   const { phase, elapsed, error } = recording;
   const busy = phase !== "recording";
+  const importing = useImport();
   return (
     <div className="flood-content flex w-full max-w-sm flex-col items-center gap-5 text-white">
       <div className="text-center">
@@ -47,6 +49,7 @@ export function RecordingStage({ recording, meetingId, hasMic, claudeReady, onSt
             {t.recording.discard}
           </button>
           <p className="text-center text-[13px] text-balance">{t.recording.headphones}</p>
+          {importing && <p className="text-center text-[13px] text-balance">{t.importing.waits}</p>}
         </>
       )}
     </div>

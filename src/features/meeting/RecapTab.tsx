@@ -11,8 +11,8 @@ import { CHANGED_CLASS } from "../../lib/remark";
 import { t } from "../../strings";
 import type { MeetingState } from "./useMeetingDetail";
 
-export function RecapTab({ detail, state, claude, onRun, onCancel, onTranscript, onJump }: {
-  detail: MeetingDetail; state: MeetingState; claude: AppStatus["claude"] | undefined; onRun: () => void; onCancel: () => void; onTranscript: () => void; onJump: (s: number) => void;
+export function RecapTab({ detail, importing, state, claude, onRun, onCancel, onTranscript, onJump }: {
+  detail: MeetingDetail; importing: boolean; state: MeetingState; claude: AppStatus["claude"] | undefined; onRun: () => void; onCancel: () => void; onTranscript: () => void; onJump: (s: number) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const { status, recap } = detail;
@@ -23,7 +23,8 @@ export function RecapTab({ detail, state, claude, onRun, onCancel, onTranscript,
   return (
     <div ref={root} className="mx-auto max-w-[70ch] space-y-5 text-[15px]">
       {(status === "transcribing" || status === "recording") && (
-        <Working title={t.meeting.transcribingTitle} body={t.meeting.transcribingBody} />
+        // The strip above the tabs already says what is going on.
+        importing ? <Message title={t.importing.recapLater} body={t.importing.recapLaterBody} /> : <Working title={t.meeting.transcribingTitle} body={t.meeting.transcribingBody} />
       )}
       {status === "recapping" && (
         <Working title={recap ? t.meeting.rewritingTitle : t.meeting.recappingTitle} body={t.meeting.recappingBody} progress={state.progress}>

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CS
 import { api, type AppStatus, type LanguageCode } from "./api";
 import { Icon } from "./components/Icon";
 import { Button, ErrorNote } from "./components/ui";
+import { DropTarget, ImportFile } from "./features/import/ImportFile";
+import { useImportFlow } from "./features/import/useImportFlow";
 import { IdleStage } from "./features/home/IdleStage";
 import { MeetingList } from "./features/home/MeetingList";
 import { MeetingScreen } from "./features/meeting/MeetingScreen";
@@ -10,12 +12,14 @@ import { RecordingStage } from "./features/recording/RecordingStage";
 import { useRecording } from "./features/recording/useRecording";
 import { SettingsScreen } from "./features/settings/SettingsScreen";
 import { UpdateNotice } from "./features/update/UpdateNotice";
+import { VersionLabel } from "./features/update/VersionLabel";
 import { errorText } from "./lib/errors";
 import { useApiEvent, useWindowFocus } from "./lib/hooks";
+import { noteImport } from "./lib/importing";
 import { htmlLang, nativeName, useLanguages } from "./lib/languages";
 import { currentLanguage, onLanguageChange, t } from "./strings";
 
-type Route = { name: "home" } | { name: "settings" } | { name: "meeting"; id: string; notice?: string };
+type Route = { name: "home" } | { name: "settings"; section?: "updates" } | { name: "meeting"; id: string; notice?: string };
 
 export function App() {
   // Every screen is below this component, so all of them switch together.
@@ -24,7 +28,7 @@ export function App() {
   const [route, setRoute] = useState<Route>({ name: "home" });
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; title?: string } | null>(null);
   const [flood, setFlood] = useState<CSSProperties>({});
   const attached = useRef(false);
 
@@ -36,6 +40,7 @@ export function App() {
       const next = await api.getStatus();
       setStatus(next);
       setStatusError(null);
+      noteImport(next.importing);
       // Only on launch: later the UI already knows about its own recording.
       if (!attached.current && next.activeMeetingId) void attach(next.activeMeetingId);
       attached.current = true;
@@ -55,6 +60,21 @@ export function App() {
 
   const home = () => setRoute({ name: "home" });
   const active = recording.meeting;
+  const fail = useCallback((message: string, title?: string) => setToast({ message, title }), []);
+  const atHome = !active && recording.phase === "idle" && route.name === "home";
+  const importFlow = useImportFlow({
+    open: atHome,
+    onStarted: (id) => setRoute({ name: "meeting", id }),
+    onError: (message, title) => (message === null ? setToast(null) : fail(message, title)),
+  });
+  useApiEvent("import:ended", ({ meetingId, outcome, error }) => {
+    // No longer true.
+    setToast((said) => (said?.message === t.importing.busy ? null : said));
+    if (outcome === "done") return;
+    // The meeting is gone. The reason is said wherever the user is by now, also while recording.
+    setRoute((r) => (r.name === "meeting" && r.id === meetingId ? { name: "home" } : r));
+    if (outcome === "failed") fail(error ?? t.common.unknownError, t.importing.failed);
+  });
 
   const record = (displayId: number | null, language: LanguageCode, button: HTMLElement) => {
     const rect = button.getBoundingClientRect();
@@ -72,24 +92,30 @@ export function App() {
   };
 
   let screen;
-  if (!active && route.name === "settings") screen = <SettingsScreen onBack={home} onError={setToast} />;
+  if (!active && route.name === "settings") screen = <SettingsScreen section={route.section} onBack={home} onError={fail} />;
   else if (!active && route.name === "meeting") {
-    screen = <MeetingScreen key={route.id} id={route.id} notice={route.notice} claude={status?.claude} onBack={home} onError={setToast} />;
+    screen = <MeetingScreen key={route.id} id={route.id} notice={route.notice} claude={status?.claude} onBack={home} onError={fail} />;
   } else {
     screen = (
       <main className="split">
         <section data-stage className="relative flex min-h-0 flex-col overflow-hidden">
           {active && <div className="flood" style={flood} />}
           <header data-tauri-drag-region className={`relative flex h-(--titlebar-h) shrink-0 items-center pl-(--titlebar-inset) font-semibold ${active ? "text-white" : ""}`}>{t.appName}</header>
-          <div className="scroll relative flex flex-1 px-6 pt-2 pb-6">
+          <div className="scroll relative flex flex-1 px-6 pt-2 pb-6 [@media(max-height:660px)]:pb-3">
             <div className="m-auto flex w-full justify-center">
               {active ? (
                 <RecordingStage recording={recording} meetingId={active.id} hasMic={status?.mic !== "denied" && status?.mic !== "undetermined"} claudeReady={status?.claude === "ready"} onStop={() => void stop()} />
               ) : (
-                <IdleStage status={status} statusError={statusError} refresh={refresh} starting={recording.phase === "starting"} error={recording.error} onRecord={record} onError={setToast} />
+                <IdleStage status={status} statusError={statusError} refresh={refresh} starting={recording.phase === "starting"} error={recording.error} onRecord={record} onError={fail} />
               )}
             </div>
           </div>
+          {!active && (
+            <>
+              <ImportFile flow={importFlow} disabled={recording.phase !== "idle"} onOpen={(id) => setRoute({ name: "meeting", id })} />
+              <VersionLabel disabled={recording.phase !== "idle"} onOpen={() => setRoute({ name: "settings", section: "updates" })} />
+            </>
+          )}
         </section>
         <section className="flex min-h-0 flex-col bg-side">
           <header data-tauri-drag-region className="flex h-(--titlebar-h) shrink-0 items-center justify-between pr-3 pl-6">
@@ -111,7 +137,8 @@ export function App() {
   return (
     <>
       {screen}
-      {toast && <div className="fixed bottom-4 left-4 z-30 w-96 max-w-[calc(100vw-2rem)] rounded-lg shadow-float"><ErrorNote message={toast} onClose={() => setToast(null)} /></div>}
+      <DropTarget drop={importFlow.drop} />
+      {toast && <div className="fixed bottom-4 left-4 z-30 w-96 max-w-[calc(100vw-2rem)] rounded-lg shadow-float"><ErrorNote title={toast.title} message={toast.message} onClose={() => setToast(null)} /></div>}
     </>
   );
 }

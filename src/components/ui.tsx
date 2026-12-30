@@ -14,7 +14,7 @@ export function Button({ look = "quiet", className = "", ...props }: ComponentPr
     <button
       type="button"
       {...props}
-      className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-lg whitespace-nowrap transition-colors active:translate-y-px disabled:opacity-50 ${BUTTON[look]} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-lg whitespace-nowrap transition-colors active:translate-y-px disabled:opacity-50 aria-disabled:opacity-50 ${BUTTON[look]} ${className}`}
     />
   );
 }

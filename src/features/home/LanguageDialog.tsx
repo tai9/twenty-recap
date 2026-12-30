@@ -3,6 +3,7 @@ import type { LanguageCode, SpokenLanguage } from "../../api";
 import { Icon } from "../../components/Icon";
 import { Button, ErrorNote, Progress } from "../../components/ui";
 import { findLanguage, htmlLang, loadLanguages, localName, makeReady, megabytes, searchLanguages, useLanguages } from "../../lib/languages";
+import { formatDuration } from "../../lib/time";
 import { LANGUAGES, t } from "../../strings";
 
 /** The second click of a double click on Record must not choose or close anything. 500 ms is what Windows allows between the two. */
@@ -17,10 +18,13 @@ interface Download {
 
 /**
  * "start": asked on Record, one choice starts the recording. "choose": only picks the language.
+ * "import": the language of a file. A click only marks it and Import goes on: a whole transcript in the wrong language is worse than a click more.
  * A language that is not on the computer yet is downloaded first. Esc, Cancel and a click outside change nothing.
  */
-export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoose, onClose }: {
-  mode: "start" | "choose";
+export function LanguageDialog({ mode, file, suggested, mark, download: wanted, onChoose, onClose }: {
+  mode: "start" | "choose" | "import";
+  /** With "import". */
+  file?: { name: string; durationSec: number };
   /** Has the focus on Record, so Enter takes it. */
   suggested: LanguageCode;
   /** Said next to `suggested`, e.g. "Last used". */
@@ -43,6 +47,8 @@ export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoo
   const [query, setQuery] = useState("");
   /** The row Enter takes while the search has the focus; -1: none. */
   const [active, setActive] = useState(-1);
+  /** With "import": what the Import button takes. */
+  const [marked, setMarked] = useState(suggested);
   const [download, setDownload] = useState<Download | null>(null);
   const id = useId();
 
@@ -59,6 +65,14 @@ export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoo
       ready: choose,
       failed: (message) => setDownload((d) => d && { ...d, error: message }),
     });
+  };
+
+  /** The one marked, in its list or tile; without a list yet the first one that is there. */
+  const chosen = findLanguage(languages, marked) ?? languages[0];
+  const click = (language: SpokenLanguage) => {
+    // Enter twice is enough: once to mark it, once to go on.
+    if (mode !== "import") pick(language);
+    else setMarked(language.code);
   };
 
   useEffect(() => {
@@ -90,6 +104,7 @@ export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoo
     document.getElementById(`${id}-${index}`)?.scrollIntoView({ block: "nearest" });
   };
 
+  const enter = (language: SpokenLanguage) => (mode === "import" && language.code === marked ? pick(language) : click(language));
   const onKeyDown = (e: KeyboardEvent) => {
     // Enter still held down from pressing Record.
     if (e.repeat && e.key === "Enter") return e.preventDefault();
@@ -100,7 +115,7 @@ export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoo
     const buttons = [...(tiles.current?.querySelectorAll<HTMLElement>("button") ?? [])];
     if (e.target === search.current) {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-      if (e.key === "Enter" && rows[active]) pick(rows[active]);
+      if (e.key === "Enter" && rows[active]) enter(rows[active]);
       if (!step) return;
       e.preventDefault();
       if (step < 0 && active <= 0) {
@@ -110,6 +125,11 @@ export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoo
       return;
     }
     const at = buttons.indexOf(e.target as HTMLElement);
+    if (at >= 0 && e.key === "Enter" && mode === "import" && (e.target as HTMLElement).ariaPressed === "true") {
+      e.preventDefault();
+      if (chosen) pick(chosen);
+      return;
+    }
     const move = step || (e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0);
     if (at >= 0 && move) {
       e.preventDefault();
@@ -124,17 +144,23 @@ export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoo
     }
   };
 
+  const tileLook = (code: LanguageCode) => {
+    if (mode === "import") return code === marked ? "bg-ink text-on-ink" : "bg-side hover:bg-hover";
+    return `hover:bg-signal hover:text-white active:bg-signal-hover ${code === suggested ? "bg-hover" : "bg-side"}`;
+  };
+  const markLook = (code: LanguageCode) => (mode === "import" ? (code === marked ? "" : "text-ink-2") : "text-ink-2 group-hover:text-white");
   const tile = (language: SpokenLanguage, look: string) => (
     <button
       key={language.code}
       type="button"
       data-suggested={language.code === suggested || undefined}
-      onClick={(e) => meant(e.detail) && pick(language)}
-      className={`group relative rounded-lg transition-colors hover:bg-signal hover:text-white active:bg-signal-hover ${language.code === suggested ? "bg-hover" : "bg-side"} ${look}`}
+      aria-pressed={mode === "import" ? language.code === marked : undefined}
+      onClick={(e) => meant(e.detail) && click(language)}
+      className={`group relative rounded-lg transition-colors ${tileLook(language.code)} ${look}`}
     >
       <span lang={htmlLang(language.code)} dir="auto" className="wide truncate text-xl font-semibold">{language.nativeName}</span>
       {language.code === suggested && mark && (
-        <span className={`text-[13px] text-ink-2 group-hover:text-white ${isTop(language.code) ? "absolute inset-x-0 bottom-2.5" : "shrink-0"}`}>{mark}</span>
+        <span className={`text-[13px] ${markLook(language.code)} ${isTop(language.code) ? "absolute inset-x-0 bottom-2.5" : "shrink-0"}`}>{mark}</span>
       )}
     </button>
   );
@@ -157,11 +183,18 @@ export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoo
     >
       <div className="flex max-h-[calc(100vh-2rem)] flex-col p-5">
         <h2 ref={title} id={`${id}-title`} tabIndex={-1} className="wide text-xl leading-snug font-semibold outline-none">
-          {download ? (download.error ? t.meetingLanguage.downloadFailed : t.meetingLanguage.downloading)(localName(download.language)) : mode === "start" ? t.meetingLanguage.title : t.meetingLanguage.label}
+          {download ? (download.error ? t.meetingLanguage.downloadFailed : t.meetingLanguage.downloading)(localName(download.language)) : mode === "start" ? t.meetingLanguage.title : mode === "import" ? t.importing.language : t.meetingLanguage.label}
         </h2>
         <p id={`${id}-why`} className="mt-1 text-pretty text-ink-2">
-          {!download ? t.meetingLanguage.why : mode === "choose" ? t.meetingLanguage.once : download.error ? t.meetingLanguage.notRecording : t.meetingLanguage.recordsAfter}
+          {!download ? t.meetingLanguage.why : mode === "choose" ? t.meetingLanguage.once : mode === "import" ? (download.error ? t.importing.notStarted : t.importing.startsAfter) : download.error ? t.meetingLanguage.notRecording : t.meetingLanguage.recordsAfter}
         </p>
+        {file && (
+          <p className="mt-3 flex items-center gap-2">
+            <span className="text-ink-2"><Icon name="file" /></span>
+            <bdi title={file.name} className="truncate font-medium">{file.name}</bdi>
+            <span className="shrink-0 text-ink-2 tabular-nums">{formatDuration(file.durationSec)}</span>
+          </p>
+        )}
 
         {download ? (
           <>
@@ -214,12 +247,14 @@ export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoo
                   onMouseDown={(e) => e.preventDefault()}
                   onPointerMove={() => i !== active && setActive(i)}
                   onPointerLeave={() => setActive(-1)}
-                  onClick={(e) => meant(e.detail) && pick(language)}
+                  onClick={(e) => meant(e.detail) && click(language)}
                   className={`flex min-h-9 items-center gap-2 rounded-lg px-3 ${i === active ? "bg-hover" : ""}`}
                 >
                   <bdi lang={htmlLang(language.code)} className="shrink-0 font-medium">{language.nativeName}</bdi>
                   <span className="min-w-0 flex-1 truncate text-ink-2">{localName(language) !== language.nativeName && localName(language)}</span>
-                  {language.code === suggested && mark ? (
+                  {mode === "import" && language.code === marked ? (
+                    <Icon name="check" size={16} />
+                  ) : language.code === suggested && mark ? (
                     <span className="flex shrink-0 items-center gap-1 text-[13px] text-ink-2"><Icon name="check" size={14} />{mark}</span>
                   ) : (
                     !language.installed && <span className="shrink-0 text-[13px] text-ink-2 tabular-nums">{t.meetingLanguage.download(megabytes(language.downloadBytes))}</span>
@@ -238,10 +273,19 @@ export function LanguageDialog({ mode, suggested, mark, download: wanted, onChoo
                     <span id={`${id}-hint`} className="block text-[13px] leading-5 text-ink-2">{t.meetingLanguage.dontAskHint}</span>
                   </span>
                 </label>
+              ) : mode === "import" && chosen ? (
+                <p role="status" className="min-w-0">
+                  <span className="sr-only">{t.meetingLanguage.label}: </span>
+                  <bdi lang={htmlLang(chosen.code)} className="block truncate leading-5 font-semibold">{chosen.nativeName}</bdi>
+                  {!chosen.installed && <span className="block text-[13px] leading-5 text-ink-2 tabular-nums">{t.meetingLanguage.download(megabytes(chosen.downloadBytes))}</span>}
+                </p>
               ) : (
                 <span />
               )}
-              <Button onClick={(e) => meant(e.detail) && dialog.current?.close()}>{t.common.cancel}</Button>
+              <div className="flex shrink-0 gap-2">
+                <Button onClick={(e) => meant(e.detail) && dialog.current?.close()}>{t.common.cancel}</Button>
+                {mode === "import" && <Button look="primary" disabled={!chosen} onClick={(e) => meant(e.detail) && chosen && pick(chosen)}>{t.importing.go}</Button>}
+              </div>
             </div>
           </>
         )}

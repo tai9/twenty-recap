@@ -12,7 +12,7 @@ import { UpdateSettings } from "./UpdateSettings";
 const DAYS = [7, 14, 30, 90, 0];
 
 /** Saves by itself shortly after a change, and right away when leaving. */
-export function SettingsScreen({ onBack, onError }: { onBack: () => void; onError: (message: string) => void }) {
+export function SettingsScreen({ section, onBack, onError }: { section?: "updates"; onBack: () => void; onError: (message: string) => void }) {
   const [value, setValue] = useState<Settings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -176,7 +176,7 @@ export function SettingsScreen({ onBack, onError }: { onBack: () => void; onErro
               />
             </>
           )}
-          {(value || loadError) && <UpdateSettings auto={value && value.autoUpdate} onAuto={(autoUpdate) => change({ autoUpdate }, 0)} />}
+          {(value || loadError) && <UpdateSettings arrive={section === "updates"} auto={value && value.autoUpdate} onAuto={(autoUpdate) => change({ autoUpdate }, 0)} />}
         </div>
       </div>
     </main>
